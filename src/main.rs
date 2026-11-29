@@ -1142,7 +1142,12 @@ fn free_notify() -> Result<(), String> {
     let body: Vec<String> = new.iter().map(|g| format!("{} ({}, {})", g.title, g.store, free::when(g))).collect();
     let epic_ones = new.iter().any(|g| g.store == stores::Store::Epic.name());
     let action = if epic_ones { "claim=Claim" } else { "claim=Show" };
-    let out = std::process::Command::new("notify-send").args(["-a", "Lobby", "-i", "applications-games", "-A", action, "-w", "Free to keep", &body.join("\n")]).stdin(std::process::Stdio::null()).output().map_err(|e| e.to_string())?;
+    // Named by its app-menu entry: Plasma keeps notifications of apps it can't name out of its
+    // list, so a Claim missed in the popup was gone. No time of its own (-t): Plasma closes a
+    // notification for good when that runs out, Claim button included, even under the mouse;
+    // with its own it moves to the list, Claim still answered (notify-send waits on).
+    let args: Vec<String> = ["-a", "Lobby", "-i", "applications-games", "-h", "string:desktop-entry:io.github.Petru101.Lobby", "-A", action, "-w"].map(String::from).to_vec();
+    let out = std::process::Command::new("notify-send").args(&args).args(["Free to keep", &body.join("\n")]).stdin(std::process::Stdio::null()).output().map_err(|e| e.to_string())?;
     if String::from_utf8_lossy(&out.stdout).trim() == "claim" {
         start_claim()?;
     }
