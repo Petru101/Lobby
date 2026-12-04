@@ -136,13 +136,33 @@ pub fn warnings(game: &Game, mounts: &[Mount]) -> Vec<String> {
                 warn(format!("It's in a Steam library on {}, which is formatted for Windows ({}). Steam keeps a Windows game's setup (its Proton prefix) in the same library, and that format can't hold one, so the game may not start. Move it to a library on a drive formatted for Linux: in Steam, right-click it → Properties → Installed Files → Move install folder.", m.name(), m.format()));
             }
         }
-        for path in [e.folder.as_deref(), e.program.as_deref(), e.prefix.as_deref()].into_iter().flatten() {
-            if let Some(m) = mount_of(path, mounts).filter(|m| m.read_only && m.windows_format()) {
-                warn(format!("{} can only be read right now, so the game can't save or update. That happens when Windows didn't fully shut down (Fast Startup or hibernation). Start Windows, turn off Fast Startup (Control Panel → Power Options → Choose what the power buttons do), shut it down, then restart this computer.", capitalized(&m.name())));
+    }
+    for m in read_only(game, mounts) {
+        warn(format!("{} can only be read right now, so the game can't save or update. That happens when Windows didn't fully shut down (Fast Startup or hibernation). Start Windows, turn off Fast Startup (Control Panel → Power Options → Choose what the power buttons do), shut it down, then restart this computer.", capitalized(&m.name())));
+    }
+    said
+}
+
+/// The read-only Windows drives a game is on. A copy there doesn't count when the game also has
+/// one on a drive that can be written: Particle Fleet, played from the Games drive, was said
+/// to be unable to save because an old Windows install's copy was on the Windows drive.
+fn read_only<'a>(game: &Game, mounts: &'a [Mount]) -> Vec<&'a Mount> {
+    let stuck = |p: &Path| mount_of(p, mounts).is_some_and(|m| m.read_only && m.windows_format());
+    let place = |e: &crate::library::Entry| e.folder.clone().or_else(|| e.program.clone());
+    let elsewhere = game.entries.iter().filter(|e| e.kind != Kind::Owned).filter_map(place).any(|p| !stuck(&p));
+    let mut on: Vec<&Mount> = Vec::new();
+    for e in &game.entries {
+        if elsewhere && place(e).is_some_and(|p| stuck(&p)) {
+            continue;
+        }
+        let paths = [e.folder.as_deref(), e.program.as_deref(), e.prefix.as_deref()].into_iter().flatten();
+        for m in paths.filter_map(|p| mount_of(p, mounts)).filter(|m| m.read_only && m.windows_format()) {
+            if !on.iter().any(|o| o.point == m.point) {
+                on.push(m);
             }
         }
     }
-    said
+    on
 }
 
 /// Windows-format drives mounted read-only that hold installed games, with how many each holds:
@@ -150,10 +170,7 @@ pub fn warnings(game: &Game, mounts: &[Mount]) -> Vec<String> {
 pub fn read_only_with_games(games: &[Game], mounts: &[Mount]) -> Vec<(String, usize)> {
     let mut out: Vec<(String, usize)> = Vec::new();
     for g in games.iter().filter(|g| g.kind == Kind::Game && !g.gone && !g.hidden) {
-        let paths = g.entries.iter().flat_map(|e| [e.folder.as_deref(), e.program.as_deref(), e.prefix.as_deref()]).flatten();
-        let mut on: Vec<String> = paths.filter_map(|p| mount_of(p, mounts)).filter(|m| m.read_only && m.windows_format()).map(Mount::name).collect();
-        on.dedup();
-        for name in on {
+        for name in read_only(g, mounts).into_iter().map(Mount::name) {
             match out.iter_mut().find(|(n, _)| *n == name) {
                 Some((_, c)) => *c += 1,
                 None => out.push((name, 1)),
@@ -357,6 +374,14 @@ mod tests {
         assert_eq!(read_only_text(&found), "2 games are on the drive your win folder is on, which can only be read right now: saving won't work");
         games[1].hidden = true;
         assert!(read_only_text(&read_only_with_games(&games, &mounts)).starts_with("1 game is on "));
+        assert_eq!(warnings(&games[0], &mounts).len(), 1);
+        // Played from a drive that can be written, its copy on the stuck drive doesn't count.
+        std::fs::create_dir_all(dir.join("rw/A")).unwrap();
+        let mut copy = crate::library::Entry::new(Source::Steam, "a");
+        copy.folder = Some(dir.join("rw/A"));
+        games[0].entries.insert(0, copy);
+        assert!(read_only_with_games(&games, &mounts).is_empty());
+        assert!(warnings(&games[0], &mounts).is_empty());
         // Writable again: no bar.
         let rw = parse(&line(2, &win, "rw", "fuseblk"));
         assert!(read_only_with_games(&games, &rw).is_empty());
