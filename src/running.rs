@@ -97,8 +97,8 @@ pub fn find(games: &[Game]) -> HashMap<String, Vec<i32>> {
             }
             continue;
         }
-        if let Some(app) = p.args.iter().position(|a| a == "SteamLaunch").and_then(|_| p.args.iter().find_map(|a| a.strip_prefix("AppId=")?.parse::<u32>().ok())) {
-            if let Some(g) = games.iter().find(|g| steam_app(g) == Some(app)) {
+        if let Some(launch) = steam_launch(&p.args) {
+            if let Some(g) = launch.and_then(|app| games.iter().find(|g| steam_app(g) == Some(app))) {
                 out.entry(g.id.clone()).or_default().push(p.pid);
             }
             continue;
@@ -123,6 +123,19 @@ pub fn find(games: &[Game]) -> HashMap<String, Vec<i32>> {
         pids.retain(|&pid| !all.iter().any(|&other| other != pid && descends(&procs, pid, other)));
     }
     out
+}
+
+/// Steam's wrapper (`reaper SteamLaunch AppId=<id> -- …`, and steam-launch-wrapper around it):
+/// Some(Some(app)) when it holds a game, Some(None) when it runs a game's install step after an
+/// update (`Install=1`: Steam updated Astro Colony at night and it showed as played), None when
+/// it isn't Steam's wrapper.
+fn steam_launch(args: &[String]) -> Option<Option<u32>> {
+    let at = args.iter().position(|a| a == "SteamLaunch")?;
+    let own: Vec<&String> = args[at + 1..].iter().take_while(|a| *a != "--").collect();
+    if own.iter().any(|a| a.starts_with("Install=")) {
+        return Some(None);
+    }
+    Some(own.iter().find_map(|a| a.strip_prefix("AppId=")?.parse().ok()))
 }
 
 /// Whether `pid` is under `ancestor`.
@@ -227,4 +240,24 @@ pub fn shows_window(root: i32) -> bool {
     procs.iter().filter(|p| p.pid == root || descends(&procs, p.pid, root)).filter(|p| !helper(p)).any(|p| {
         fs::read_to_string(format!("/proc/{}/maps", p.pid)).is_ok_and(|maps| maps.lines().any(|l| DRAWS.iter().any(|d| l.contains(d))))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(line: &str) -> Vec<String> {
+        line.split(' ').map(String::from).collect()
+    }
+
+    #[test]
+    fn steams_install_step_is_not_the_game() {
+        let game = "/steamrt64/reaper SteamLaunch AppId=1614550 -- /SteamLinuxRuntime_4/_v2-entry-point --verb=waitforexitandrun -- /proton waitforexitandrun /Astro/AstroColony.exe";
+        assert_eq!(steam_launch(&args(game)), Some(Some(1614550)));
+        assert_eq!(steam_launch(&args(&format!("/steamrt64/steam-launch-wrapper -- {game}"))), Some(Some(1614550)));
+        let install = "/steamrt64/reaper SteamLaunch AppId=1614550 Install=1 -- /SteamLinuxRuntime_4/_v2-entry-point --verb=run -- /proton run /legacycompat/iscriptevaluator.exe legacycompat\\evaluatorscript_1614550.vdf";
+        assert_eq!(steam_launch(&args(install)), Some(None));
+        assert_eq!(steam_launch(&args(&format!("/steamrt64/steam-launch-wrapper -- {install}"))), Some(None));
+        assert_eq!(steam_launch(&args("/usr/bin/wine Game.exe")), None);
+    }
 }
