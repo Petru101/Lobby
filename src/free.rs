@@ -202,11 +202,18 @@ fn parse_gamerpower(v: &serde_json::Value) -> Vec<FreeGame> {
 
 /// Whether the account already has it. An Epic offer: its catalog items are all owned, or,
 /// for a game, the account owns a game in its namespace (the free offer can name another item
-/// of the same game than the account's copy). Else an owned game of the same name there.
+/// of the same game than the account's copy). Else an owned game of the same name there
+/// (Steam's from the Steam app's files).
 pub fn owned(g: &FreeGame, epic: &crate::stores::epic::OwnedItems) -> bool {
     if let Claim::EpicCheckout { namespace, .. } = &g.claim {
         let game = matches!(g.offer_type.as_str(), "BASE_GAME" | "OTHERS" | "");
         return (!g.items.is_empty() && g.items.iter().all(|i| epic.items.contains(i))) || (game && epic.game_namespaces.contains(namespace));
+    }
+    // Steam's: the account's games as the Steam app keeps them here, always current (a game
+    // claimed on Steam was still offered: Lobby knew only Epic's and GOG's).
+    if g.store == "Steam" {
+        let home = crate::sources::Home::find();
+        return home.is_some_and(|h| crate::sources::steam_owned::games(&h).iter().any(|e| same_title(&e.name, &g.title)));
     }
     let store = if g.store == Store::Epic.name() { Store::Epic } else if g.store == Store::Gog.name() { Store::Gog } else { return false };
     stores::owned(store).iter().any(|o| same_title(&o.title, &g.title))

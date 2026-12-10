@@ -748,7 +748,10 @@ fn build(app: &adw::Application) {
         search.set_key_capture_widget(Some(&window));
     }
     let u = ui.clone();
-    rescan_button.connect_clicked(move |_| u.rescan());
+    rescan_button.connect_clicked(move |_| {
+        u.rescan();
+        u.refresh_owned();
+    });
     let u = ui.clone();
     ui.leftover_banner.connect_button_clicked(move |_| u.clean_up());
     let u = ui.clone();
@@ -1063,6 +1066,9 @@ fn snapshot_for_checking(ui: &Rc<Ui>) {
         if std::env::var_os("LOBBY_SNAPSHOT_FREE").is_some() {
             u.free_games();
         }
+        if std::env::var_os("LOBBY_SNAPSHOT_REFRESH").is_some() {
+            u.rescan_button.emit_clicked();
+        }
         // LOBBY_SNAPSHOT_CLAIM=<title>: that free game's claim page (signed in; nothing is
         // pressed), also saved as WebKit draws it (<out>.page.png).
         let claiming = std::env::var("LOBBY_SNAPSHOT_CLAIM").ok();
@@ -1099,7 +1105,7 @@ fn snapshot_for_checking(ui: &Rc<Ui>) {
         if pad_wait.is_some() {
             eprintln!("pad: ready");
         }
-        glib::timeout_future(std::time::Duration::from_secs(pad_wait.unwrap_or(if searching { 100 } else if slow { 20 } else { 5 }))).await;
+        glib::timeout_future(std::time::Duration::from_secs(pad_wait.unwrap_or(if searching || std::env::var_os("LOBBY_SNAPSHOT_REFRESH").is_some() { 100 } else if slow { 20 } else { 5 }))).await;
         if pad_wait.is_some() {
             let f = gtk::prelude::GtkWindowExt::focus(&u.window);
             eprintln!("pad: at the snapshot, focus {:?}, focus visible {}", f.map(|f| (pad::describe(&f), f.state_flags())), u.window.gets_focus_visible());
@@ -2316,6 +2322,23 @@ impl Ui {
         let u = self.clone();
         glib::spawn_future_local(async move {
             let _ = gio::spawn_blocking(|| crate::log::timed("store lists and updates", crate::stores::refresh_stale)).await;
+            u.refreshing_stores.set(false);
+            u.show_busy();
+            u.rescan();
+        });
+    }
+
+    /// The refresh button: what the store accounts own is fetched again now (a few seconds),
+    /// then the library is looked at again, so a game just claimed on Epic's or GOG's site
+    /// shows and leaves the free games to claim. Steam's are read at each scan anyway.
+    fn refresh_owned(self: &Rc<Self>) {
+        if !crate::stores::Store::ALL.into_iter().any(|s| s.account().is_some()) || self.refreshing_stores.replace(true) {
+            return;
+        }
+        self.show_busy();
+        let u = self.clone();
+        glib::spawn_future_local(async move {
+            let _ = gio::spawn_blocking(crate::stores::refresh_owned_all).await;
             u.refreshing_stores.set(false);
             u.show_busy();
             u.rescan();

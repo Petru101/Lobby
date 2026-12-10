@@ -340,6 +340,23 @@ pub fn stale() -> bool {
     Store::ALL.into_iter().any(|s| s.account().is_some() && crate::store::now().saturating_sub(owned_when(s)) > 6 * 3600)
 }
 
+/// Fetches each signed-in store's owned list now, whatever its age (the window's refresh: a
+/// game just claimed on the store's site shows at once), and its update check when that's due
+/// (`refresh_stale` goes by the owned list's age, which this resets).
+pub fn refresh_owned_all() {
+    for store in Store::ALL.into_iter().filter(|s| s.account().is_some()) {
+        let due = crate::store::now().saturating_sub(owned_when(store)) > 6 * 3600;
+        if let Err(e) = crate::log::timed(&format!("owned games: {}", store.name()), || store.refresh_owned()) {
+            eprintln!("{}: {e}", store.name());
+        }
+        if due {
+            if let Err(e) = store.check_updates() {
+                eprintln!("{}: {e}", store.name());
+            }
+        }
+    }
+}
+
 /// Brings each signed-in store's owned list and update check up to date when they're more than
 /// a few hours old (a failure keeps the saved ones).
 pub fn refresh_stale() {
