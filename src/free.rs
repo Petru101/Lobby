@@ -109,7 +109,8 @@ fn epic() -> Result<Vec<FreeGame>, String> {
     Ok(parse_epic(&v))
 }
 
-/// The offers at 100% off now, and the next ones (a "Mystery Game" left out: it has no name).
+/// The offers at 100% off now, and the next ones (a "Mystery Game" left out: it has no name;
+/// a revealed one is claimed from its own page).
 fn parse_epic(v: &serde_json::Value) -> Vec<FreeGame> {
     let elements = v.pointer("/data/Catalog/searchStore/elements").and_then(|e| e.as_array()).cloned().unwrap_or_default();
     let mut out = Vec::new();
@@ -128,6 +129,26 @@ fn parse_epic(v: &serde_json::Value) -> Vec<FreeGame> {
         let images = e.get("keyImages").and_then(|k| k.as_array()).cloned().unwrap_or_default();
         let image = |kind: &str| images.iter().find(|i| i.get("type").and_then(|t| t.as_str()) == Some(kind)).and_then(|i| i.get("url")?.as_str().map(String::from));
         let items = e.get("items").and_then(|i| i.as_array()).into_iter().flatten().filter_map(|i| i.get("id")?.as_str().map(String::from)).collect();
+        // A mystery game once revealed keeps its stand-in offer (urlSlug
+        // "holidaysale-mysterygame1-2026", never priced) under the game's name: Epic refuses to
+        // order it ("invalid_offers_code_redemption_only": Skull and Bones couldn't be claimed),
+        // so the game's own offer is looked up by name in the store, from its page.
+        let stand_in = s("urlSlug").contains("mysterygame") || e.pointer("/price/totalPrice/originalPrice").and_then(|p| p.as_u64()) == Some(0);
+        if stand_in {
+            let slug = e.get("customAttributes").and_then(|a| a.as_array()).into_iter().flatten().find(|a| a.get("key").and_then(|k| k.as_str()) == Some("com.epicgames.app.productSlug")).and_then(|a| a.get("value")?.as_str().map(String::from)).filter(|v| !v.is_empty()).unwrap_or_else(|| s("productSlug"));
+            let page = if slug.is_empty() { "https://store.epicgames.com/en-US/free-games".to_string() } else { format!("https://store.epicgames.com/en-US/p/{slug}") };
+            out.push(FreeGame {
+                title,
+                store: Store::Epic.name().into(),
+                until: if now.is_some() { time("endDate") } else { None },
+                from: if now.is_none() { time("startDate") } else { None },
+                cover: image("OfferImageTall").or_else(|| image("DieselStoreFrontTall")).or_else(|| image("Thumbnail")),
+                claim: Claim::EpicPage(page),
+                items: Vec::new(),
+                offer_type: String::new(),
+            });
+            continue;
+        }
         out.push(FreeGame {
             title,
             store: Store::Epic.name().into(),
@@ -334,7 +355,7 @@ pub fn epic_checkout(offers: &[(String, String)]) -> String {
 /// uses) for the game's name, each result's offer and current price, as JSON.
 pub fn epic_search_js(title: &str) -> String {
     let vars = serde_json::json!({
-        "allowCountries": country(), "category": "games/edition/base|bundles/games|editors|software/edition/base",
+        "allowCountries": country(), "category": "games/edition/base|games/edition|bundles/games|editors|software/edition/base",
         "count": 10, "country": country(), "keywords": without_initials(title), "locale": "en-US",
         "sortBy": "relevancy", "sortDir": "DESC", "start": 0, "withPrice": true,
     });
@@ -412,10 +433,16 @@ mod tests {
             {"title": "Half Off", "namespace": "ns3", "id": "off3",
              "promotions": {"promotionalOffers": [{"promotionalOffers": [{"discountSetting": {"discountPercentage": 50}}]}]}},
             {"title": "Mystery Game", "namespace": "ns4", "id": "off4",
-             "promotions": {"upcomingPromotionalOffers": [{"promotionalOffers": [{"startDate": "2026-11-05T15:00:00.000Z", "discountSetting": {"discountPercentage": 0}}]}]}}
+             "promotions": {"upcomingPromotionalOffers": [{"promotionalOffers": [{"startDate": "2026-11-05T15:00:00.000Z", "discountSetting": {"discountPercentage": 0}}]}]}},
+            {"title": "Skull and Bones Deluxe Edition", "namespace": "ns5", "id": "off5", "offerType": "OTHERS", "productSlug": "skull-and-bones--deluxe-edition", "urlSlug": "holidaysale-mysterygame1-2026",
+             "items": [{"id": "item5"}], "price": {"totalPrice": {"discountPrice": 0, "originalPrice": 0}},
+             "customAttributes": [{"key": "com.epicgames.app.productSlug", "value": "skull-and-bones--deluxe-edition"}],
+             "promotions": {"promotionalOffers": [{"promotionalOffers": [{"startDate": "2026-12-10T16:00:00.000Z", "endDate": "2026-12-17T16:00:00.000Z", "discountSetting": {"discountPercentage": 0}}]}]}}
         ]}}}});
         let games = parse_epic(&v);
-        assert_eq!(games.len(), 2);
+        assert_eq!(games.len(), 3);
+        assert_eq!(games[2].claim, Claim::EpicPage("https://store.epicgames.com/en-US/p/skull-and-bones--deluxe-edition".into()));
+        assert!(games[2].items.is_empty());
         assert_eq!(games[0].claim, Claim::EpicCheckout { namespace: "ns1".into(), offer: "off1".into() });
         assert_eq!((games[0].until, games[0].from), (Some(1_793_286_000), None));
         assert_eq!(games[0].items, ["item1"]);

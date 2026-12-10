@@ -1082,6 +1082,17 @@ fn snapshot_for_checking(ui: &Rc<Ui>) {
             }
             if let Some(web) = u.claim(games) {
                 glib::timeout_future(std::time::Duration::from_secs(35)).await;
+                // LOBBY_SNAPSHOT_PRESS_ORDER=1: also presses Epic's order button (it really
+                // claims), for seeing what Epic answers when an order fails.
+                if std::env::var_os("LOBBY_SNAPSHOT_PRESS_ORDER").is_some() {
+                    let js = "(() => { const b = [...document.querySelectorAll('button')].find((b) => /add to library|place order/i.test(b.innerText)); if (b) { b.click(); return 'pressed: ' + b.innerText; } return 'no order button'; })()";
+                    web.evaluate_javascript(js, None, None, gio::Cancellable::NONE, |r| crate::log::line(&format!("claim (test): {}", r.map(|v| v.to_str().to_string()).unwrap_or_else(|e| e.to_string()))));
+                    glib::timeout_future(std::time::Duration::from_secs(5)).await;
+                    // Epic's "Right of Withdrawal Information" (UK/EU) comes first: I accept.
+                    let js = "(() => { const b = [...document.querySelectorAll('button')].find((b) => /^\\s*i accept\\s*$/i.test(b.innerText)); if (b) { b.click(); return 'pressed: ' + b.innerText; } return 'no I accept button'; })()";
+                    web.evaluate_javascript(js, None, None, gio::Cancellable::NONE, |r| crate::log::line(&format!("claim (test): {}", r.map(|v| v.to_str().to_string()).unwrap_or_else(|e| e.to_string()))));
+                    glib::timeout_future(std::time::Duration::from_secs(35)).await;
+                }
                 let page = file.with_extension("page.png");
                 web.snapshot(webkit6::SnapshotRegion::Visible, webkit6::SnapshotOptions::NONE, gio::Cancellable::NONE, move |r| {
                     eprintln!("page snapshot: {:?}", r.map(|t| t.save_to_png(&page)));
@@ -1105,7 +1116,7 @@ fn snapshot_for_checking(ui: &Rc<Ui>) {
         if pad_wait.is_some() {
             eprintln!("pad: ready");
         }
-        glib::timeout_future(std::time::Duration::from_secs(pad_wait.unwrap_or(if searching || std::env::var_os("LOBBY_SNAPSHOT_REFRESH").is_some() { 100 } else if slow { 20 } else { 5 }))).await;
+        glib::timeout_future(std::time::Duration::from_secs(pad_wait.unwrap_or(if searching || std::env::var_os("LOBBY_SNAPSHOT_REFRESH").is_some() { 100 } else if std::env::var_os("LOBBY_SNAPSHOT_PRESS_ORDER").is_some() { 30 } else if slow { 20 } else { 5 }))).await;
         if pad_wait.is_some() {
             let f = gtk::prelude::GtkWindowExt::focus(&u.window);
             eprintln!("pad: at the snapshot, focus {:?}, focus visible {}", f.map(|f| (pad::describe(&f), f.state_flags())), u.window.gets_focus_visible());
@@ -3705,7 +3716,13 @@ impl Ui {
             return None;
         }
         let session = webkit6::NetworkSession::new_ephemeral();
-        let web = webkit6::WebView::builder().network_session(&session).vexpand(true).hexpand(true).build();
+        // What Epic's pages ask for and get refused (an order failing with Epic's "network
+        // error" said nothing else), into Lobby's log.
+        let content = webkit6::UserContentManager::new();
+        content.register_script_message_handler("lobby", None);
+        content.connect_script_message_received(Some("lobby"), |_, v| crate::log::line(&format!("claim: the page's request: {}", v.to_str())));
+        content.add_script(&webkit6::UserScript::new(TELL_FAILED_REQUESTS, webkit6::UserContentInjectedFrames::AllFrames, webkit6::UserScriptInjectionTime::Start, &[], &[]));
+        let web = webkit6::WebView::builder().network_session(&session).user_content_manager(&content).vexpand(true).hexpand(true).build();
         web.connect_create(|web, action| {
             if let Some(uri) = action.request().and_then(|r| r.uri()) {
                 web.load_uri(&uri);
@@ -5342,6 +5359,35 @@ fn open_next_page(web: &webkit6::WebView, pages: &Rc<RefCell<Vec<String>>>, stat
     }
 }
 
+/// Put in every page of a claim window: tells Lobby (the `lobby` message handler) each request
+/// the page makes that's refused (400 and up), with the start of the answer. Not those that
+/// never got an answer: leaving a page cuts off a dozen of them every time.
+/// Addresses go without their query (it can hold codes).
+const TELL_FAILED_REQUESTS: &str = r#"(() => {
+  const tell = (m) => { try { window.webkit.messageHandlers.lobby.postMessage(String(m)); } catch (e) {} };
+  const short = (s) => String(s).replace(/\s+/g, ' ').slice(0, 400);
+  const bare = (u) => String(u).split('?')[0];
+  const f = window.fetch;
+  if (f) window.fetch = function (input, init) {
+    const url = bare((input && input.url) || input);
+    return f.apply(this, arguments).then((r) => {
+      if (r.status >= 400) r.clone().text().then((t) => tell(r.status + ' ' + url + ' ' + short(t)), () => tell(r.status + ' ' + url));
+      return r;
+    });
+  };
+  const open = XMLHttpRequest.prototype.open, send = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function (m, u) { this.lobbyUrl = bare(u); return open.apply(this, arguments); };
+  XMLHttpRequest.prototype.send = function () {
+    this.addEventListener('loadend', () => {
+      if (this.status >= 400) {
+        let t = ''; try { t = this.responseText || ''; } catch (e) {}
+        tell(this.status + ' ' + this.lobbyUrl + ' ' + short(t));
+      }
+    });
+    return send.apply(this, arguments);
+  };
+})();"#;
+
 /// Watches the checkout (reading the page, pressing nothing): once Epic's order button
 /// ("Add to library", "Place order") has been there and is gone, the order was most likely
 /// placed (Epic's checkout then goes blank: it's made for Epic's launcher, which closes it),
@@ -5362,7 +5408,8 @@ fn watch_for_thanks(web: &webkit6::WebView, pages: &Rc<RefCell<Vec<String>>>, st
         }
         let (state, pages, status, next, dialog, w, games, asking) = (state.clone(), pages.clone(), status.clone(), next.clone(), dialog.clone(), web.clone(), games.clone(), asking.clone());
         web.evaluate_javascript("document.body ? document.body.innerText : ''", None, None, gio::Cancellable::NONE, move |r| {
-            let text = r.map(|v| v.to_str().to_lowercase()).unwrap_or_default();
+            let shown = r.map(|v| v.to_str().to_string()).unwrap_or_default();
+            let text = shown.to_lowercase();
             let button = crate::free::order_button(&text);
             match state.get() {
                 0 if button => {
@@ -5382,7 +5429,7 @@ fn watch_for_thanks(web: &webkit6::WebView, pages: &Rc<RefCell<Vec<String>>>, st
                             status.set_label(&format!("Added to your Epic library: {}", games.iter().map(|g| g.title.as_str()).collect::<Vec<_>>().join(", ")));
                             glib::timeout_add_local_once(std::time::Duration::from_secs(3), move || open_next_page(&w, &pages, &status, &next, &dialog));
                         } else {
-                            crate::log::line("claim: not in the library yet: watching on");
+                            crate::log::line(&format!("claim: not in the library yet: watching on. The page says: {}", shown.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(600).collect::<String>()));
                             state.set(1);
                             status.set_label(&asking);
                         }
