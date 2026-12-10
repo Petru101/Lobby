@@ -676,7 +676,7 @@ dependencies = [
 
 [[package]]
 name = "lobby"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "flate2",
  "gamefix",
