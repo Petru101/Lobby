@@ -273,8 +273,52 @@ impl Show {
     }
 }
 
+/// Everything a card shows (but what it's sorted by and whether the game runs: those change in
+/// place). A card is made again only when this changes: making them all again after every scan
+/// blanked the page for a moment and lost a press on Play held meanwhile.
+#[derive(PartialEq)]
+struct Face {
+    name: String,
+    kind: Kind,
+    from: String,
+    cover: Option<String>,
+    /// When a cover on this computer was last written: it can be replaced under the same name.
+    cover_written: Option<std::time::SystemTime>,
+    icon: Option<std::path::PathBuf>,
+    hidden: bool,
+    favourite: bool,
+    coming: bool,
+    installing: bool,
+    just_installed: bool,
+    update: bool,
+}
+
+impl Face {
+    fn of(ui: &Ui, g: &Game) -> Face {
+        let cover = g.cover().map(String::from);
+        let just_installed = ui.is_just_installed(&g.id);
+        Face {
+            name: g.name.clone(),
+            kind: g.kind,
+            from: origin(g),
+            cover_written: cover.as_ref().filter(|c| c.starts_with('/')).and_then(|c| std::fs::metadata(c).ok()?.modified().ok()),
+            cover,
+            icon: g.icon().map(Path::to_path_buf),
+            hidden: g.hidden,
+            favourite: g.favourite,
+            coming: ui.downloading.borrow().contains(&g.id),
+            installing: ui.is_installing(&g.id),
+            just_installed,
+            update: g.update().is_some() && !just_installed,
+        }
+    }
+}
+
+/// The cards of one row or grid by game id, each with what it shows.
+type Cards = RefCell<HashMap<String, (Face, gtk::FlowBoxChild)>>;
+
 /// What a game is sorted by, worked out once per fill.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 struct Facts {
     /// Unix times (0: never, not known).
     last: u64,
@@ -384,6 +428,11 @@ struct Ui {
     fills: Cell<u32>,
     /// The games whose cards `fill` hasn't made yet.
     later: RefCell<Vec<Game>>,
+    /// The cards made: the grid's and Continue playing's.
+    cards: Cards,
+    recent_cards: Cards,
+    /// Continue playing's games in their order.
+    recent_order: RefCell<Vec<String>>,
     page: Cell<Page>,
     origin: Cell<Origin>,
     /// Downloads whose game is installed (`leftovers::find`, after each scan), and the
@@ -455,7 +504,11 @@ struct Ui {
     /// The game installed last, with its card's "Installed" badge: it stays on the Downloads
     /// page, first, so it doesn't vanish from where it was installed, until it's opened or
     /// another page is picked.
-    just_installed: RefCell<Option<(String, Option<gtk::Widget>)>>,
+    just_installed: RefCell<Option<(String, Vec<gtk::Widget>)>>,
+    /// The refresh button was pressed: what runs is shown at once (`show_busy`).
+    busy_asked: Cell<bool>,
+    /// Counts `show_busy`'s turns: a wait to show the bar begun in an earlier one is dropped.
+    busy_turn: Cell<u32>,
     /// The downloads still coming: no Install yet (`still_downloading`).
     downloading: RefCell<std::collections::HashSet<String>>,
     /// A look for finished downloads under way (it can take a few seconds).
@@ -624,7 +677,7 @@ fn build(app: &adw::Application) {
     toasts.set_child(Some(&toolbar));
     window.set_content(Some(&toasts));
 
-    let ui = Rc::new(Ui { window: window.clone(), count, toasts, stack, flow: flow.clone(), search: search.clone(), rescan_button: rescan_button.clone(), lib: RefCell::new(Library::load().unwrap_or_default()), sort_keys: RefCell::default(), fills: Cell::new(0), later: RefCell::default(), page: Cell::new(Page::Installed), origin: Cell::new(Origin::All), leftovers: RefCell::default(), leftover_banner: leftover_banner.clone(), closed: RefCell::default(), closed_banner: closed_banner.clone(), read_only_banner: read_only_banner.clone(), online_warnings: RefCell::default(), failures_seen: Cell::new(crate::store::now()), opened: crate::store::now(), steam_shown: RefCell::default(), steam_log: Cell::new((0, 0)), offer_leftover: RefCell::default(), pages: RefCell::default(), pad_return: RefCell::default(), pad_closing: Cell::new(false), pad_pending: Cell::new(None), origins: RefCell::default(), sort: Cell::new(Sort::load()), facts: RefCell::default(), values: RefCell::default(), recent: recent.clone(), recent_box: recent_box.clone(), recent_shown: RefCell::default(), measuring: Cell::new(false), show: Cell::new(Show::load()), running: RefCell::default(), run_widgets: RefCell::default(), looking_for_running: Cell::new(false), scanning: Cell::new(false), scan_again: Cell::new(false), refreshing_stores: Cell::new(false), free_button: free_button.clone(), installing: RefCell::default(), bars: RefCell::default(), just_installed: RefCell::default(), downloading: RefCell::default(), looking_for_downloads: Cell::new(false), asked_apparmor: Cell::new(false), steam_watch: RefCell::default(), steam_installed: RefCell::default(), steam_looking: Cell::new(false), busy, busy_label, busy_spinner });
+    let ui = Rc::new(Ui { window: window.clone(), count, toasts, stack, flow: flow.clone(), search: search.clone(), rescan_button: rescan_button.clone(), lib: RefCell::new(Library::load().unwrap_or_default()), sort_keys: RefCell::default(), fills: Cell::new(0), later: RefCell::default(), cards: RefCell::default(), recent_cards: RefCell::default(), recent_order: RefCell::default(), busy_asked: Cell::new(false), busy_turn: Cell::new(0), page: Cell::new(Page::Installed), origin: Cell::new(Origin::All), leftovers: RefCell::default(), leftover_banner: leftover_banner.clone(), closed: RefCell::default(), closed_banner: closed_banner.clone(), read_only_banner: read_only_banner.clone(), online_warnings: RefCell::default(), failures_seen: Cell::new(crate::store::now()), opened: crate::store::now(), steam_shown: RefCell::default(), steam_log: Cell::new((0, 0)), offer_leftover: RefCell::default(), pages: RefCell::default(), pad_return: RefCell::default(), pad_closing: Cell::new(false), pad_pending: Cell::new(None), origins: RefCell::default(), sort: Cell::new(Sort::load()), facts: RefCell::default(), values: RefCell::default(), recent: recent.clone(), recent_box: recent_box.clone(), recent_shown: RefCell::default(), measuring: Cell::new(false), show: Cell::new(Show::load()), running: RefCell::default(), run_widgets: RefCell::default(), looking_for_running: Cell::new(false), scanning: Cell::new(false), scan_again: Cell::new(false), refreshing_stores: Cell::new(false), free_button: free_button.clone(), installing: RefCell::default(), bars: RefCell::default(), just_installed: RefCell::default(), downloading: RefCell::default(), looking_for_downloads: Cell::new(false), asked_apparmor: Cell::new(false), steam_watch: RefCell::default(), steam_installed: RefCell::default(), steam_looking: Cell::new(false), busy, busy_label, busy_spinner });
 
     let mut group: Option<gtk::ToggleButton> = None;
     for (page, name, label, tip) in Page::ALL {
@@ -718,6 +771,12 @@ fn build(app: &adw::Application) {
         u.details(&child.widget_name());
     });
     let u = ui.clone();
+    recent.set_sort_func(move |a, b| {
+        let order = u.recent_order.borrow();
+        let at = |c: &gtk::FlowBoxChild| order.iter().position(|id| *id == c.widget_name());
+        at(a).cmp(&at(b)).into()
+    });
+    let u = ui.clone();
     recent.set_filter_func(move |child| u.recent_shown.borrow().iter().any(|id| *id == child.widget_name()));
     sort.set_selected(Sort::ALL.iter().position(|(s, ..)| *s == ui.sort.get()).unwrap_or(0) as u32);
     let u = ui.clone();
@@ -748,10 +807,7 @@ fn build(app: &adw::Application) {
         search.set_key_capture_widget(Some(&window));
     }
     let u = ui.clone();
-    rescan_button.connect_clicked(move |_| {
-        u.rescan();
-        u.refresh_owned();
-    });
+    rescan_button.connect_clicked(move |_| u.refresh());
     let u = ui.clone();
     ui.leftover_banner.connect_button_clicked(move |_| u.clean_up());
     let u = ui.clone();
@@ -835,7 +891,7 @@ fn build(app: &adw::Application) {
     window.add_action(&action);
     let action = gio::SimpleAction::new("rescan", None);
     let u = ui.clone();
-    action.connect_activate(move |_, _| u.rescan());
+    action.connect_activate(move |_, _| u.refresh());
     window.add_action(&action);
 
     // The saved library shows at once; a scan then brings it up to date.
@@ -944,7 +1000,7 @@ fn snapshot_for_checking(ui: &Rc<Ui>) {
             u.search.set_text(&text);
         }
         if let Ok(id) = std::env::var("LOBBY_SNAPSHOT_INSTALLED") {
-            u.just_installed.replace(Some((id, None)));
+            u.just_installed.replace(Some((id, Vec::new())));
             u.fill();
         }
         // LOBBY_SNAPSHOT_REFILL=<px>: the library scrolled down that far, then filled again as
@@ -958,6 +1014,14 @@ fn snapshot_for_checking(ui: &Rc<Ui>) {
                 glib::timeout_future(std::time::Duration::from_millis(1500)).await;
                 eprintln!("refill: scrolled to {:.0} after", adj.value());
             }
+        }
+        // LOBBY_SNAPSHOT_CHANGES=1: the library changed in memory (never saved) and filled again
+        // as after a scan: says which cards were made again, and whether the rest stayed.
+        if std::env::var_os("LOBBY_SNAPSHOT_CHANGES").is_some() {
+            while u.scanning.get() || !u.later.borrow().is_empty() {
+                glib::timeout_future(std::time::Duration::from_millis(200)).await;
+            }
+            u.check_changes();
         }
         // LOBBY_SNAPSHOT_SCROLLS=<px>,<px>...: the library scrolled to each in turn, 0.6 s apart.
         if let Ok(steps) = std::env::var("LOBBY_SNAPSHOT_SCROLLS") {
@@ -1150,10 +1214,16 @@ impl Ui {
 
     /// The game installed last goes back to being like any other.
     fn forget_installed(&self) {
-        if let Some((_, Some(badge))) = self.just_installed.take() {
+        let Some((id, badges)) = self.just_installed.take() else { return };
+        for badge in badges {
             badge.set_visible(false);
             if let Some(card) = badge.ancestor(gtk::FlowBoxChild::static_type()) {
                 card.remove_css_class("just-installed");
+            }
+        }
+        for cards in [&self.cards, &self.recent_cards] {
+            if let Some((face, _)) = cards.borrow_mut().get_mut(&id) {
+                face.just_installed = false;
             }
         }
         self.flow.invalidate_sort();
@@ -1401,17 +1471,7 @@ impl Ui {
         let recent: Vec<String> = if page == Page::Downloads || !self.search.text().is_empty() {
             Vec::new()
         } else {
-            let mut ids = Vec::new();
-            let mut child = self.recent.first_child();
-            while let Some(c) = child {
-                let id = c.widget_name().to_string();
-                if lib.games.iter().any(|g| g.id == id && self.shows(g)) {
-                    ids.push(id);
-                }
-                child = c.next_sibling();
-            }
-            ids.truncate(RECENT_SHOWN);
-            ids
+            self.recent_order.borrow().iter().filter(|id| lib.games.iter().any(|g| g.id == **id && self.shows(g))).take(RECENT_SHOWN).cloned().collect()
         };
         self.recent_box.set_visible(!recent.is_empty());
         self.recent_shown.replace(recent);
@@ -1432,67 +1492,62 @@ impl Ui {
         }
     }
 
-    /// One card per game, rebuilt from the library.
+    /// One card per game, as the library is now. Cards that still say the right thing stay as
+    /// they are (`Face`): a scan that finds nothing new changes nothing on screen.
     fn fill(self: &Rc<Self>) {
-        // The card with focus (a controller's or the keyboard's) is rebuilt too: focus goes to
-        // its new self after, or a rescan in the background would lose the place.
+        // A card with focus (a controller's or the keyboard's) that's made again: focus goes to
+        // its new self after.
         let focused = gtk::prelude::GtkWindowExt::focus(&self.window)
             .and_then(|f| if f.is::<gtk::FlowBoxChild>() { Some(f) } else { f.ancestor(gtk::FlowBoxChild::static_type()) })
-            .map(|c| (c.widget_name().to_string(), c.parent().is_some_and(|p| &p == self.recent.upcast_ref::<gtk::Widget>())));
-        // Where the library was scrolled to: emptied and filled again, it went back to the top
-        // after every scan.
-        let scrolled = self.flow.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>();
-        let at = scrolled.as_ref().map_or(0.0, |s| s.vadjustment().value());
-        self.flow.remove_all();
-        self.recent.remove_all();
-        self.bars.borrow_mut().clear();
-        self.values.borrow_mut().clear();
-        self.run_widgets.borrow_mut().clear();
+            .map(|c| (c.widget_name().to_string(), c.parent().is_some_and(|p| &p == self.recent.upcast_ref::<gtk::Widget>()), c));
         let lib = self.lib.borrow();
-        self.facts.replace(Facts::of(&lib.games));
-        self.sort_keys.replace(lib.games.iter().map(|g| (g.id.clone(), (g.name.to_lowercase(), g.kind == Kind::Owned))).collect());
+        let facts = Facts::of(&lib.games);
+        let keys = lib.games.iter().map(|g| (g.id.clone(), (g.name.to_lowercase(), g.kind == Kind::Owned))).collect();
+        let reordered = *self.facts.borrow() != facts || *self.sort_keys.borrow() != keys;
+        self.facts.replace(facts);
+        self.sort_keys.replace(keys);
+        let first = self.fills.get() == 0;
+        let games: Vec<&Game> = lib.games.iter().filter(|g| matches!(g.kind, Kind::Game | Kind::Download | Kind::WrongSystem | Kind::Owned)).collect();
+        let mut out = self.take_out_changed(&self.flow, &self.cards, &games);
+        if reordered {
+            self.flow.invalidate_sort();
+        }
         // The page on screen gets its cards now; the other pages' (most of them: owned games)
         // are made a few at a time once the window is up, so it opens sooner.
         let page = self.page.get();
-        let (now, later): (Vec<&Game>, Vec<&Game>) = lib.games.iter().filter(|g| matches!(g.kind, Kind::Game | Kind::Download | Kind::WrongSystem | Kind::Owned)).partition(|g| page.wants(g) || self.is_just_installed(&g.id));
+        let (now, later): (Vec<&Game>, Vec<&Game>) = games.into_iter().filter(|g| !self.cards.borrow().contains_key(&g.id)).partition(|g| page.wants(g) || self.is_just_installed(&g.id));
+        let made = now.len() + later.len();
         for g in now {
-            self.flow.append(&card(self, g));
+            self.add_card(g);
         }
         self.later.replace(later.into_iter().cloned().collect());
         drop(lib);
         let fill = self.fills.get() + 1;
         self.fills.set(fill);
-        let u = self.clone();
-        glib::idle_add_local_full(glib::Priority::DEFAULT_IDLE, move || {
-            if u.fills.get() != fill {
-                return glib::ControlFlow::Break;
-            }
-            let some: Vec<Game> = { let mut later = u.later.borrow_mut(); let n = later.len().min(50); later.drain(..n).collect() };
-            for g in &some {
-                u.flow.append(&card(&u, g));
-            }
-            if u.later.borrow().is_empty() { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
-        });
-        self.fill_recent();
-        self.refilter();
-        if let Some(scrolled) = scrolled.filter(|_| at > 0.0) {
-            // The new cards are laid out over the next frames, the area shorter until then: the
-            // place is put back each frame until it holds (a second at most).
-            let adj = scrolled.vadjustment();
-            adj.set_value(at);
-            let (frames, held) = (Cell::new(0), Cell::new(0));
-            scrolled.add_tick_callback(move |_, _| {
-                frames.set(frames.get() + 1);
-                if (adj.value() - at).abs() < 1.0 {
-                    held.set(held.get() + 1);
-                } else {
-                    held.set(0);
-                    adj.set_value(at);
+        if !self.later.borrow().is_empty() {
+            let u = self.clone();
+            glib::idle_add_local_full(glib::Priority::DEFAULT_IDLE, move || {
+                if u.fills.get() != fill {
+                    return glib::ControlFlow::Break;
                 }
-                if held.get() >= 5 || frames.get() >= 60 { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
+                let some: Vec<Game> = { let mut later = u.later.borrow_mut(); let n = later.len().min(50); later.drain(..n).collect() };
+                for g in &some {
+                    u.add_card(g);
+                }
+                u.show_running();
+                if u.later.borrow().is_empty() { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
             });
         }
-        if let Some((id, recent)) = focused {
+        out.extend(self.fill_recent());
+        covers::forget_came();
+        self.show_values();
+        self.refilter();
+        if !first && (made > 0 || !out.is_empty()) {
+            out.sort();
+            out.dedup();
+            crate::log::line(&format!("cards: {made} made, taken out or changed: {}", if out.is_empty() { "none".into() } else { out.iter().take(20).cloned().collect::<Vec<_>>().join(", ") }));
+        }
+        if let Some((id, recent, _)) = focused.filter(|(_, _, old)| old.parent().is_none()) {
             let flow = if recent { self.recent.clone() } else { self.flow.clone() };
             glib::idle_add_local_once(move || {
                 let mut child = flow.first_child();
@@ -1505,12 +1560,94 @@ impl Ui {
                 }
             });
         }
-        // The new cards say at once whether their game is running.
-        self.running.borrow_mut().clear();
+        self.show_running();
         self.look_for_running();
         if self.sort.get() == Sort::Size {
             self.measure();
         }
+    }
+
+    /// LOBBY_SNAPSHOT_CHANGES: see `snapshot_for_checking`.
+    fn check_changes(self: &Rc<Self>) {
+        let cards = |c: &Cards| c.borrow().iter().map(|(id, (_, w))| (id.clone(), w.clone())).collect::<HashMap<_, _>>();
+        let order = |flow: &gtk::FlowBox| {
+            let (mut ids, mut at) = (Vec::new(), 0);
+            while let Some(c) = flow.child_at_index(at) {
+                ids.push(c.widget_name().to_string());
+                at += 1;
+            }
+            ids
+        };
+        let changed = |old: &HashMap<String, gtk::FlowBoxChild>, new: &HashMap<String, gtk::FlowBoxChild>| {
+            let mut ids: Vec<String> = old.iter().filter(|(id, w)| new.get(*id) != Some(w)).map(|(id, _)| id.clone()).chain(new.keys().filter(|id| !old.contains_key(*id)).cloned()).collect();
+            ids.sort();
+            ids
+        };
+        let (grid, recent) = (cards(&self.cards), cards(&self.recent_cards));
+        self.fill();
+        eprintln!("changes: none: grid {:?}, recent {:?}, of {} and {}", changed(&grid, &cards(&self.cards)), changed(&recent, &cards(&self.recent_cards)), grid.len(), recent.len());
+        let ids: Vec<String> = self.lib.borrow().games.iter().filter(|g| g.kind == Kind::Game && !g.gone && !g.missing && !g.favourite && !g.hidden && g.played.is_none()).map(|g| g.id.clone()).take(5).collect();
+        {
+            let mut lib = self.lib.borrow_mut();
+            let mut new = lib.games.iter().find(|g| g.id == ids[0]).unwrap().clone();
+            (new.id, new.name) = ("aaa-new".into(), "AAA New".into());
+            lib.games.push(new);
+            lib.get_mut(&ids[0]).unwrap().favourite = true;
+            lib.get_mut(&ids[1]).unwrap().name = "AAB Renamed".into();
+            lib.get_mut(&ids[2]).unwrap().hidden = true;
+            lib.games.retain(|g| g.id != ids[3]);
+            lib.get_mut(&ids[4]).unwrap().played = Some(store::now());
+        }
+        eprintln!("changes: favourite {}, renamed {}, hidden {}, gone {}, new aaa-new, played {}", ids[0], ids[1], ids[2], ids[3], ids[4]);
+        self.fill();
+        // The other pages' new cards come when idle: made now, to be compared.
+        for g in self.later.take() {
+            self.add_card(&g);
+        }
+        let (grid2, recent2) = (cards(&self.cards), cards(&self.recent_cards));
+        eprintln!("changes: grid {:?}, recent {:?}", changed(&grid, &grid2), changed(&recent, &recent2));
+        // An install's bar comes and goes with its own card only.
+        self.installing.borrow_mut().push((ids[1].clone(), Arc::new(Mutex::new(37.0)), "Installing…"));
+        self.fill();
+        self.show_progress();
+        let said: Vec<String> = self.bars.borrow().iter().map(|(id, b)| format!("{id} {}", b.text().unwrap_or_default())).collect();
+        let during = changed(&grid2, &cards(&self.cards));
+        self.installing.borrow_mut().clear();
+        self.fill();
+        eprintln!("changes: installing: {during:?}, bars {said:?}, after {}", self.bars.borrow().len());
+        // The same order as every card made again would give.
+        let (kept, kept_recent) = (order(&self.flow), order(&self.recent));
+        for (flow, cards) in [(&self.flow, &self.cards), (&self.recent, &self.recent_cards)] {
+            flow.remove_all();
+            cards.borrow_mut().clear();
+        }
+        self.values.borrow_mut().clear();
+        self.fill();
+        for g in self.later.take() {
+            self.add_card(&g);
+        }
+        eprintln!("changes: same order as made from nothing: grid {}, recent {}; {} cards; recent starts {:?}", kept == order(&self.flow), kept_recent == order(&self.recent), kept.len(), &kept_recent[..4.min(kept_recent.len())]);
+    }
+
+    /// Takes out the cards whose game is no longer in `games` or no longer looks the same; which
+    /// ones they were.
+    fn take_out_changed(&self, flow: &gtk::FlowBox, cards: &Cards, games: &[&Game]) -> Vec<String> {
+        let now: HashMap<&str, &Game> = games.iter().map(|g| (g.id.as_str(), *g)).collect();
+        let same = |id: &str, face: &Face| now.get(id).is_some_and(|g| Face::of(self, g) == *face) && !face.cover.as_ref().is_some_and(|c| covers::came_since(c));
+        let out: Vec<String> = cards.borrow().iter().filter(|(id, (face, _))| !same(id, face)).map(|(id, _)| id.clone()).collect();
+        for id in &out {
+            let Some((_, card)) = cards.borrow_mut().remove(id) else { continue };
+            self.bars.borrow_mut().retain(|(_, w)| !w.is_ancestor(&card));
+            self.values.borrow_mut().retain(|(_, w)| !w.is_ancestor(&card));
+            flow.remove(&card);
+        }
+        out
+    }
+
+    fn add_card(self: &Rc<Self>, g: &Game) {
+        let made = card(self, g);
+        self.flow.append(&made);
+        self.cards.borrow_mut().insert(g.id.clone(), (Face::of(self, g), made));
     }
 
     /// The page just opened gets its cards that weren't made yet (`fill` makes the other pages'
@@ -1519,8 +1656,9 @@ impl Ui {
         let page = self.page.get();
         let now: Vec<Game> = { let mut later = self.later.borrow_mut(); let (now, rest) = std::mem::take(&mut *later).into_iter().partition(|g| page.wants(g)); *later = rest; now };
         for g in &now {
-            self.flow.append(&card(self, g));
+            self.add_card(g);
         }
+        self.show_running();
     }
 
     fn look_for_running(self: &Rc<Self>) {
@@ -1892,6 +2030,11 @@ impl Ui {
 
     /// Play, or Stop while it runs (asked first: whatever the game hasn't saved is lost).
     fn play_or_stop(self: &Rc<Self>, id: &str) {
+        // LOBBY_PAD_DRY: tests say what would start, and start nothing.
+        if std::env::var_os("LOBBY_PAD_DRY").is_some() {
+            eprintln!("dry: Play pressed on {id}");
+            return;
+        }
         if !self.is_running(id) {
             self.play(id);
             return;
@@ -1927,18 +2070,27 @@ impl Ui {
     }
 
     /// Continue playing: installed games by when they were played, the newest first, favourites
-    /// before the rest.
-    fn fill_recent(self: &Rc<Self>) {
-        self.recent.remove_all();
+    /// before the rest. Says which cards were taken out or made again.
+    fn fill_recent(self: &Rc<Self>) -> Vec<String> {
         let lib = self.lib.borrow();
         let facts = self.facts.borrow();
         let mut recent: Vec<&Game> = lib.games.iter().filter(|g| g.kind == Kind::Game && !g.gone && !g.missing && facts.get(&g.id).is_some_and(|f| f.last > 0)).collect();
         recent.sort_by_key(|g| (!g.favourite, std::cmp::Reverse(facts[&g.id].last)));
         recent.truncate(40);
         drop(facts);
-        for g in recent {
-            self.recent.append(&card(self, g));
+        let out = self.take_out_changed(&self.recent, &self.recent_cards, &recent);
+        let order: Vec<String> = recent.iter().map(|g| g.id.clone()).collect();
+        if self.recent_order.replace(order.clone()) != order {
+            self.recent.invalidate_sort();
         }
+        for g in recent {
+            if !self.recent_cards.borrow().contains_key(&g.id) {
+                let made = card(self, g);
+                self.recent.append(&made);
+                self.recent_cards.borrow_mut().insert(g.id.clone(), (Face::of(self, g), made));
+            }
+        }
+        out
     }
 
     /// Marks a game a favourite or not, hides it or brings it back.
@@ -1951,21 +2103,7 @@ impl Ui {
             self.toast(&format!("Couldn't save the library: {e}"));
             return;
         }
-        // Its card again (the star, dimmed when hidden), then the rows; made now if fill
-        // hadn't got to it yet.
-        self.later.borrow_mut().retain(|g| g.id != id);
-        let mut child = self.flow.first_child();
-        while let Some(c) = child {
-            child = c.next_sibling();
-            if c.widget_name() == id {
-                self.flow.remove(&c);
-            }
-        }
-        if let Some(g) = self.game(id) {
-            self.flow.append(&card(self, &g));
-        }
-        self.fill_recent();
-        self.refilter();
+        self.fill();
     }
 
     /// The grid in the order picked, each card saying what it's sorted by; sizes not known
@@ -1978,6 +2116,13 @@ impl Ui {
     }
 
     fn show_order(&self) {
+        self.show_values();
+        self.flow.invalidate_sort();
+        covers::look_again();
+    }
+
+    /// What each card is sorted by, as it is now ("Today", "6 h 57 min").
+    fn show_values(&self) {
         let sort = self.sort.get();
         let facts = self.facts.borrow();
         for (id, label) in self.values.borrow().iter() {
@@ -1985,9 +2130,6 @@ impl Ui {
             label.set_visible(text.is_some());
             label.set_label(text.as_deref().unwrap_or_default());
         }
-        drop(facts);
-        self.flow.invalidate_sort();
-        covers::look_again();
     }
 
     /// Measures the sizes not known yet in the background (the first time can take a minute or
@@ -1998,7 +2140,13 @@ impl Ui {
         }
         let games = self.lib.borrow().games.clone();
         let u = self.clone();
-        self.count.set_label("Measuring sizes…");
+        // Sizes known already take no time: said only when it lasts.
+        let m = self.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_secs(1), move || {
+            if m.measuring.get() {
+                m.count.set_label("Measuring sizes…");
+            }
+        });
         glib::spawn_future_local(async move {
             let games2 = games.clone();
             let measured = gio::spawn_blocking(move || crate::sizes::measure(&games2)).await.unwrap_or(0);
@@ -2220,9 +2368,6 @@ impl Ui {
             self.scan_again.set(true);
             return;
         }
-        // Disabled, it loses the focus: a controller's place, given back after.
-        let had_focus = gtk::prelude::GtkWindowExt::focus(&self.window).is_some_and(|f| &f == self.rescan_button.upcast_ref::<gtk::Widget>());
-        self.rescan_button.set_sensitive(false);
         self.show_busy();
         let u = self.clone();
         glib::spawn_future_local(async move {
@@ -2230,10 +2375,6 @@ impl Ui {
             let found = gio::spawn_blocking(|| crate::log::timed("scan", crate::find_games).map(|games| (games, crate::drives::closed_names()))).await;
             u.scanning.set(false);
             u.show_busy();
-            u.rescan_button.set_sensitive(true);
-            if had_focus && gtk::prelude::GtkWindowExt::focus(&u.window).is_none_or(|f| !pad::usable(&f)) {
-                u.rescan_button.grab_focus();
-            }
             match found {
                 Ok(Ok((games, closed))) => {
                     if let Err(e) = u.change_lib(|lib| crate::log::timed("scan: matching the saved library", || {
@@ -2339,7 +2480,15 @@ impl Ui {
         });
     }
 
-    /// The refresh button: what the store accounts own is fetched again now (a few seconds),
+    /// The refresh button (F5): the library and what the store accounts own, looked at now, and
+    /// said so while it lasts.
+    fn refresh(self: &Rc<Self>) {
+        self.busy_asked.set(true);
+        self.rescan();
+        self.refresh_owned();
+    }
+
+    /// What the store accounts own is fetched again now (a few seconds),
     /// then the library is looked at again, so a game just claimed on Epic's or GOG's site
     /// shows and leaves the free games to claim. Steam's are read at each scan anyway.
     fn refresh_owned(self: &Rc<Self>) {
@@ -2356,28 +2505,38 @@ impl Ui {
         });
     }
 
-    /// Says under the header what runs in the background, a second after it starts so quick
-    /// rescans don't flash it. The first scan into an empty library has its own page instead.
+    /// Says under the header what runs: at once when the refresh button was pressed. Lobby's own
+    /// looks in the background say nothing (the user's wish: nothing on screen changes unless
+    /// it has to), but for a scan over 10 seconds: the first after a restart can walk the
+    /// drives for over a minute, and new games seemed missing until then. The first scan into
+    /// an empty library has its own page instead.
     fn show_busy(self: &Rc<Self>) {
+        let turn = self.busy_turn.get().wrapping_add(1);
+        self.busy_turn.set(turn);
+        let asked = self.busy_asked.get();
         let text = if self.scanning.get() {
             SCANNING
-        } else if self.refreshing_stores.get() {
+        } else if self.refreshing_stores.get() && asked {
             "Checking your store accounts for new games and updates…"
         } else {
             ""
         };
         if text.is_empty() || self.lib.borrow().games.is_empty() {
             self.set_busy_shown(false);
+            if !self.scanning.get() && !self.refreshing_stores.get() {
+                self.busy_asked.set(false);
+            }
             return;
         }
         self.busy_label.set_label(text);
         let u = self.clone();
-        glib::timeout_add_local_once(std::time::Duration::from_secs(1), move || {
-            if (u.scanning.get() || u.refreshing_stores.get()) && u.busy.opacity() == 0.0 {
+        let show = move || {
+            if u.busy_turn.get() == turn && u.busy.opacity() == 0.0 {
                 u.set_busy_shown(true);
                 crate::log::line(&format!("shown: {}", u.busy_label.label()));
             }
-        });
+        };
+        if asked { show() } else { glib::timeout_add_local_once(std::time::Duration::from_secs(10), show); }
     }
 
     /// The busy bar's words and spinner shown or not, in the room it always keeps.
@@ -2521,7 +2680,7 @@ impl Ui {
                         (None, _) => u.alert(&format!("{} couldn't be set up", game.name), &done.lines.join("\n")),
                     }
                     if done.entry.is_some() {
-                        u.just_installed.replace(Some((game.id.clone(), None)));
+                        u.just_installed.replace(Some((game.id.clone(), Vec::new())));
                         u.offer_leftover.replace(Some(game.id.clone()));
                     }
                     u.rescan();
@@ -5622,8 +5781,8 @@ fn card(ui: &Rc<Ui>, g: &Game) -> gtk::FlowBoxChild {
         let badge = gtk::Label::builder().label("Installed").halign(gtk::Align::Start).valign(gtk::Align::Start).margin_start(10).margin_top(10).build();
         badge.add_css_class("installed-badge");
         cover.add_overlay(&badge);
-        if let Some((_, b)) = ui.just_installed.borrow_mut().as_mut() {
-            *b = Some(badge.upcast());
+        if let Some((_, badges)) = ui.just_installed.borrow_mut().as_mut() {
+            badges.push(badge.upcast());
         }
     }
 

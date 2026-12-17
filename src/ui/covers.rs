@@ -65,6 +65,7 @@ thread_local! {
     static SLOTS: RefCell<Vec<Rc<Slot>>> = const { RefCell::new(Vec::new()) };
     static WATCHED: RefCell<Vec<glib::WeakRef<gtk::Adjustment>>> = const { RefCell::new(Vec::new()) };
     static FETCHED: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    static FAILED: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     static WAITING: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -92,6 +93,9 @@ impl Slot {
                 return;
             }
             let Some((w, h, bytes)) = decoded else {
+                if slot.cover.starts_with("https://") && !crate::covers::web_file(&slot.cover).is_file() {
+                    FAILED.with(|f| f.borrow_mut().insert(slot.cover.clone()));
+                }
                 if let Some(unreadable) = slot.unreadable.take() {
                     unreadable();
                 }
@@ -136,6 +140,27 @@ pub fn show(place: &gtk::Overlay, backdrop: gtk::Picture, picture: gtk::Picture,
         soon();
     });
     place.connect_unmap(|_| soon());
+}
+
+/// Whether a web cover that couldn't be fetched when its card was made (no internet) is here by
+/// now: the card is to be made again. Not here yet: it's tried again, for the next time.
+pub fn came_since(cover: &str) -> bool {
+    if !FAILED.with(|f| f.borrow().contains(cover)) {
+        return false;
+    }
+    if crate::covers::web_file(cover).is_file() {
+        return true;
+    }
+    let url = cover.to_string();
+    drop(gio::spawn_blocking(move || {
+        crate::covers::web_copy(&url);
+    }));
+    false
+}
+
+/// The cards of the covers that came since are made again: those count as any other.
+pub fn forget_came() {
+    FAILED.with(|f| f.borrow_mut().retain(|c| !crate::covers::web_file(c).is_file()));
 }
 
 /// Cards moved without anything scrolling (sorted, filtered). Looked at again once they're laid

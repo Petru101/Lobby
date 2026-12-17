@@ -24,9 +24,14 @@ fn web_dir() -> PathBuf {
     dir
 }
 
+/// Where a web cover's local copy is, once it's downloaded.
+pub fn web_file(url: &str) -> PathBuf {
+    web_dir().join(format!("{}.img", crate::sha256_hex(url.as_bytes())))
+}
+
 /// A web cover's local copy, downloaded the first time (curl, which every desktop has).
 pub fn web_copy(url: &str) -> Option<PathBuf> {
-    let file = web_dir().join(format!("{}.img", crate::sha256_hex(url.as_bytes())));
+    let file = web_file(url);
     if file.is_file() {
         return Some(file);
     }
