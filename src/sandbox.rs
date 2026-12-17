@@ -373,6 +373,11 @@ pub fn command(game: &Game, env: &[(String, String)], words: &[String], cwd: Opt
         return Ok(Sandboxed { command: c, proxy: None });
     }
     let (bwrap, overlays) = bwrap().ok_or("Protecting the game needs bubblewrap (bwrap), which isn't installed: install your system's bubblewrap package.")?;
+    // What umu would change in its folder from inside is thrown away.
+    if overlays {
+        let tools: Vec<PathBuf> = steam_roots(&home).into_iter().map(|r| home.join(r).join("compatibilitytools.d")).collect();
+        crate::runtime::update(words, env, &home, &tools);
+    }
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|r| r.is_dir());
     let proxy = runtime.as_deref().and_then(|r| start_proxy(r, game.protection.password_store && level != Level::Off));
     let private = (level == Level::Isolated).then(|| private_home(&game.id)).transpose()?;
@@ -400,6 +405,9 @@ pub fn command(game: &Game, env: &[(String, String)], words: &[String], cwd: Opt
     };
     let mut c = Command::new(bwrap);
     c.args(args_for(&spec)).args(wineserver_args()).arg("--").arg(program).args(args).envs(env.iter().cloned());
+    if overlays {
+        c.env("UMU_RUNTIME_UPDATE", "0");
+    }
     // An AppImage mounts itself with FUSE, which the sandbox has no way to: it unpacks itself
     // into the sandbox's /tmp instead (gone when it ends).
     if gamefix::binary::appimage_offset(Path::new(program)).is_some() {
