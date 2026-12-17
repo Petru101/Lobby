@@ -202,6 +202,12 @@ fn parse_gamerpower(v: &serde_json::Value) -> Vec<FreeGame> {
                 return None;
             }
             let platforms = s("platforms");
+            // A phone game of Epic's mobile store ("Epic Games Store, Android, iOS"): claimed only
+            // in its phone app, so it can't go in the checkout (The Dark Meadow was offered).
+            let on = |p: &str| platforms.split(',').any(|x| x.trim().eq_ignore_ascii_case(p));
+            if (on("Android") || on("iOS")) && !on("PC") {
+                return None;
+            }
             let store = ["Epic Games Store", "GOG", "Steam"].into_iter().find(|p| platforms.contains(p))?;
             // "Home (Epic Games) Giveaway": the game's name.
             let name = title.split(" (").next().unwrap_or(title).trim_end_matches(" Giveaway").trim().to_string();
@@ -479,10 +485,12 @@ mod tests {
         let v = serde_json::json!([
             {"title": "Home (Epic Games) Giveaway", "platforms": "PC, Epic Games Store", "end_date": "2026-10-29 23:59:59", "open_giveaway_url": "https://www.gamerpower.com/open/home", "image": "https://x/home.jpg"},
             {"title": "Dwarven Realms (Steam) Key Giveaway", "platforms": "PC, Steam", "end_date": "N/A", "open_giveaway_url": "https://g/d"},
-            {"title": "Some Game (GOG) Giveaway", "platforms": "PC, GOG", "end_date": "N/A", "open_giveaway_url": "https://g/s", "image": ""}
+            {"title": "Some Game (GOG) Giveaway", "platforms": "PC, GOG", "end_date": "N/A", "open_giveaway_url": "https://g/s", "image": ""},
+            {"title": "The Dark Meadow (Mobile) Giveaway", "platforms": "Epic Games Store, Android, iOS", "end_date": "2026-12-24 23:59:00", "open_giveaway_url": "https://g/m"},
+            {"title": "Both (Epic Games) Giveaway", "platforms": "PC, Epic Games Store, Android", "end_date": "N/A", "open_giveaway_url": "https://g/b"}
         ]);
         let games = parse_gamerpower(&v);
-        assert_eq!(games.len(), 2);
+        assert_eq!(games.iter().map(|g| g.title.as_str()).collect::<Vec<_>>(), ["Home", "Some Game", "Both"]);
         assert_eq!((games[0].title.as_str(), games[0].store.as_str()), ("Home", "Epic Games"));
         assert_eq!(games[0].claim, Claim::EpicPage("https://www.gamerpower.com/open/home".into()));
         let html = r#"<div><giveaway _nghost-x=""><div id="giveaway"><a _ngcontent-x="" class="giveaway__overlay-link" href="https://www.gog.com/en/game/a_new_beginning"></a><picture><source srcset="https://images.gog-statics.com/x_giveaway_465w.webp, https://images.gog-statics.com/x_giveaway_465w_2x.webp 2x" type="image/webp"><source srcset="https://images.gog-statics.com/x_giveaway_465w.jpg, https://images.gog-statics.com/x_giveaway_465w_2x.jpg 2x" type="image/jpeg"><img alt="A New Beginning: Final Cut &amp; More giveaway"></picture></div></giveaway></div>"#;
