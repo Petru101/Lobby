@@ -352,7 +352,7 @@ pub fn command(game: &Game, env: &[(String, String)], words: &[String], cwd: Opt
     let words = &words[..];
     let (program, args) = words.split_first().ok_or("empty command")?;
     let level = level(game);
-    if (level != Level::Off || words.iter().any(|w| w.ends_with("umu-run"))) && crate::apparmor::blocked_here() {
+    if (level != Level::Off || words.iter().any(|w| crate::runtime::is_umu(w))) && crate::apparmor::blocked_here() {
         return Err(format!("{} Allow Lobby first: press Play in Lobby's window, or run `lobby allow-sandbox`.", crate::apparmor::WHY));
     }
     if level == Level::Off {

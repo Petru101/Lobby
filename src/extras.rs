@@ -181,7 +181,7 @@ pub struct Target {
 impl Target {
     pub fn from_entry(entry: &Path) -> Option<Target> {
         let (words, _) = crate::launch::desktop_exec(&fs::read_to_string(entry).ok()?)?;
-        let umu = words.iter().position(|w| w.ends_with("umu-run"))?;
+        let umu = words.iter().position(|w| crate::runtime::is_umu(w))?;
         let env = words[..umu].iter().filter_map(|w| w.split_once('=')).filter(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')).map(|(k, v)| (k.to_string(), v.to_string())).collect();
         let program = PathBuf::from(words.get(umu + 1)?);
         Some(Target { program, umu: words[umu].clone(), env })

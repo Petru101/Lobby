@@ -570,7 +570,7 @@ fn in_sandbox(id: &str, command: &[String]) -> ExitCode {
     let battle_net = command.iter().any(|w| w.contains("Battle.net.exe"));
     // Proton's anti-cheat runtimes, the first time a Proton game starts without them (the
     // window fetches them in the background too).
-    if command.iter().any(|w| w.ends_with("umu-run")) {
+    if command.iter().any(|w| crate::runtime::is_umu(w)) {
         if let Err(e) = anticheat::fetch_runtimes() {
             eprintln!("lobby: {e}");
         }

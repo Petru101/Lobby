@@ -408,7 +408,7 @@ pub fn find(game: &Game) -> Saves {
 pub fn from_launcher(game: &Game, entry: &Path) -> Result<usize, String> {
     let Some(old) = game.entries.iter().filter(|e| matches!(e.source, Source::Lutris | Source::Faugus | Source::Heroic)).find_map(|e| e.prefix.clone()).filter(|p| p.join("drive_c").is_dir()) else { return Ok(0) };
     let Some((words, _)) = crate::launch::desktop_exec(&fs::read_to_string(entry).map_err(|e| e.to_string())?) else { return Ok(0) };
-    let Some(umu) = words.iter().position(|w| w.ends_with("umu-run")) else { return Ok(0) };
+    let Some(umu) = words.iter().position(|w| crate::runtime::is_umu(w)) else { return Ok(0) };
     let env = if words[0] == "env" { &words[1..umu] } else { &[][..] };
     let Some(new) = crate::stores::saves::prefix_of(env) else { return Ok(0) };
     let index = index();

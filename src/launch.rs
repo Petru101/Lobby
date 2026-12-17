@@ -254,7 +254,7 @@ pub fn add_extras(game: &Game, command: Vec<String>) -> Result<Vec<String>, Stri
 
 /// The Windows program a command runs through umu-run.
 fn umu_program(command: &[String]) -> Option<PathBuf> {
-    let at = command.iter().position(|w| Path::new(w).file_name().is_some_and(|n| n == "umu-run"))?;
+    let at = command.iter().position(|w| crate::runtime::is_umu(w))?;
     command.get(at + 1).map(PathBuf::from)
 }
 
@@ -275,7 +275,7 @@ pub fn without_pad(command: Vec<String>, crashes: impl Fn(&Path) -> bool) -> Vec
     if command.iter().any(|w| w.contains("windows.gaming.input")) || !crashes(&exe) {
         return command;
     }
-    let umu = command.iter().position(|w| Path::new(w).file_name().is_some_and(|n| n == "umu-run")).unwrap_or(0);
+    let umu = command.iter().position(|w| crate::runtime::is_umu(w)).unwrap_or(0);
     let mut c = command;
     // The last one before umu-run is the one the game gets (the user's launch options come last).
     if let Some(w) = c[..umu].iter_mut().rev().find(|w| w.starts_with("WINEDLLOVERRIDES=")) {
@@ -357,7 +357,7 @@ pub fn proton_unsupported(game: &Game, plan: &Plan) -> Option<String> {
         Plan::Cannot(why) => Some(why.clone()),
         Plan::SetUp(_) => None,
         Plan::Run { .. } if crate::clients::needed(game).is_some() => Some("It runs in its store app's Wine setup, which that store's games share, with the app's Proton.".into()),
-        Plan::Run { command, .. } if proton_and_prefix(game, plan).0.is_none() && !command.iter().any(|w| w.ends_with("umu-run")) => Some("It doesn't run through Proton (a Linux game, or a program that runs it its own way).".into()),
+        Plan::Run { command, .. } if proton_and_prefix(game, plan).0.is_none() && !command.iter().any(|w| crate::runtime::is_umu(w)) => Some("It doesn't run through Proton (a Linux game, or a program that runs it its own way).".into()),
         Plan::Run { .. } => None,
     }
 }
@@ -713,7 +713,7 @@ pub fn wine_command(game: &Game) -> Option<WineCommand> {
         let file = e.keys.iter().find_map(|k| if let Key::Desktop(p) = k { Some(p) } else { None })?;
         desktop_exec(&fs::read_to_string(file).ok()?)
     })?;
-    let umu = words.iter().position(|w| w.ends_with("umu-run"))?;
+    let umu = words.iter().position(|w| crate::runtime::is_umu(w))?;
     let env = if words[0] == "env" { words[1..umu].to_vec() } else { Vec::new() };
     Some(WineCommand { env, umu: Some(words[umu].clone()), program: words[umu + 1..].to_vec(), cwd })
 }
@@ -946,7 +946,7 @@ fn flatpak_env(mut command: Vec<String>, vars: &[(String, String)]) -> Vec<Strin
 /// A Proton command (umu-run) with Proton's anti-cheat runtimes, as Steam passes them, unless
 /// it names them itself; the user's launch options come after and can change them.
 pub fn with_runtimes(command: Vec<String>, runtimes: &[(&str, PathBuf)]) -> Vec<String> {
-    let umu = command.iter().any(|w| Path::new(w).file_name().is_some_and(|n| n == "umu-run"));
+    let umu = command.iter().any(|w| crate::runtime::is_umu(w));
     let missing: Vec<String> = runtimes.iter().filter(|(var, _)| !command.iter().any(|w| w.starts_with(&format!("{var}=")))).map(|(var, dir)| format!("{var}={}", dir.display())).collect();
     if !umu || missing.is_empty() {
         return command;
@@ -988,7 +988,7 @@ pub fn with_frame_rate(command: Vec<String>) -> Result<Vec<String>, String> {
     if first == "flatpak" {
         return Ok(flatpak_env(command, &on));
     }
-    let umu = command.iter().any(|w| Path::new(w).file_name().is_some_and(|n| n == "umu-run"));
+    let umu = command.iter().any(|w| crate::runtime::is_umu(w));
     if !umu && program_on_path("mangohud").is_none() {
         return Err("It needs MangoHud, which isn't installed: install your system's mangohud package.".into());
     }

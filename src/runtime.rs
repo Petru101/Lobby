@@ -8,6 +8,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// Whether a command's word is umu-run: the system's, or a copy of gamefix's or Lobby's, whose
+/// real name ends in its version (umu-run-1.4.4).
+pub fn is_umu(word: &str) -> bool {
+    let name = word.rsplit('/').next().unwrap_or_default();
+    name == "umu-run" || name.strip_prefix("umu-run-").is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()))
+}
+
 /// umu's folder for a runtime and its name in VERSIONS.txt, by the number a Proton asks for.
 fn runtime(appid: &str) -> Option<(&'static str, &'static str)> {
     match appid {
@@ -52,7 +59,7 @@ fn in_use(folder: &str) -> bool {
 /// and no game uses it. `tools`: the folders Protons are in, for one given by name only.
 /// Whatever fails here, the game starts with the runtime there is.
 pub fn update(words: &[String], env: &[(String, String)], home: &Path, tools: &[PathBuf]) {
-    let Some(umu) = words.iter().find(|w| w.ends_with("umu-run")) else { return };
+    let Some(umu) = words.iter().find(|w| is_umu(w)) else { return };
     let var = |name: &str| {
         let word = words.iter().take_while(|w| *w != umu).filter_map(|w| w.split_once('=')).filter(|(k, _)| *k == name).last().map(|(_, v)| v.to_string());
         word.or_else(|| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())).or_else(|| std::env::var(name).ok())
@@ -101,6 +108,12 @@ pub fn update(words: &[String], env: &[(String, String)], home: &Path, tools: &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn umu_by_any_of_its_names() {
+        assert!(["umu-run", "/usr/bin/umu-run", "/h/.local/share/lobby/tools/umu-run-1.4.4"].iter().all(|w| is_umu(w)));
+        assert!(["/g/umu-runner.exe", "X=umu", "/h/umu-run-1.4.4/game.exe"].iter().all(|w| !is_umu(w)));
+    }
 
     #[test]
     fn versions() {
