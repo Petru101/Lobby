@@ -48,7 +48,7 @@ fn page(found: Vec<(Item, Option<Vec<u8>>)>, toasts: &adw::ToastOverlay) -> adw:
     let page = adw::PreferencesPage::new();
     page.add(&adw::PreferencesGroup::builder().description(ABOUT).build());
     if found.is_empty() {
-        page.add(&adw::PreferencesGroup::builder().title("Nothing found").description("No game has an app-menu entry, and no Wine prefix Lobby knows has a Start Menu shortcut to a program.").build());
+        page.add(&adw::PreferencesGroup::builder().title("Nothing found").description("No game has an app-menu entry, and no Windows setup Lobby knows has a Start Menu shortcut to a program.").build());
         return page;
     }
     let groups = [

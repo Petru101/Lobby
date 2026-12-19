@@ -2,6 +2,7 @@
 //! click shows where the game is and how it starts, Play starts it.
 
 mod covers;
+mod guide;
 mod pad;
 mod protons;
 mod saves;
@@ -574,6 +575,7 @@ fn build(app: &adw::Application) {
     let shortcuts_button = menu_item("App Menu Shortcuts");
     let setups_button = menu_item("Windows Setups");
     let protons_button = menu_item("Proton Versions");
+    let guide_button = menu_item("How Lobby Works");
     let about_button = menu_item("About Lobby");
     // Gaming mode: the window fills the screen and no desktop answers its window buttons, which
     // a controller can't reach either. Closing it is in the menu instead.
@@ -894,6 +896,11 @@ fn build(app: &adw::Application) {
     shortcuts_button.connect_clicked(move |_| {
         m.popdown();
         u.windows_shortcuts();
+    });
+    let (u, m) = (ui.clone(), main_menu.clone());
+    guide_button.connect_clicked(move |_| {
+        m.popdown();
+        u.guide(false);
     });
     let (u, m) = (ui.clone(), main_menu.clone());
     about_button.connect_clicked(move |_| {
@@ -1657,7 +1664,7 @@ impl Ui {
     /// home of its own (run/leaving-test.sh): it really deletes.
     async fn do_for_checking(self: &Rc<Self>, script: &str) {
         let steps: Vec<(u64, &str, &str)> = script.split(';').filter_map(|s| { let mut w = s.split_whitespace(); Some((w.next()?.parse().ok()?, w.next()?, w.next()?)) }).collect();
-        let mut ids: Vec<&str> = steps.iter().filter(|(_, what, _)| !matches!(*what, "press" | "look" | "protons")).map(|(_, _, id)| *id).collect();
+        let mut ids: Vec<&str> = steps.iter().filter(|(_, what, _)| !matches!(*what, "press" | "look" | "protons" | "guide")).map(|(_, _, id)| *id).collect();
         ids.sort();
         ids.dedup();
         let end = steps.iter().map(|(t, ..)| *t).max().unwrap_or(0) + 8000;
@@ -1677,6 +1684,7 @@ impl Ui {
                     "close" => { if let Some(p) = page.take() { p.force_close(); } }
                     "saves" => self.saved_games(Some(id.to_string())),
                     "protons" => self.proton_versions(None),
+                    "guide" => self.guide(*id == "open"),
                     "look" => self.rescan(),
                     // The button with that label or tooltip ("_" for a space), wherever it is.
                     "press" => {
@@ -3139,7 +3147,7 @@ impl Ui {
                 row.set_subtitle(match how {
                     How::Steam(_) => "Steam uninstalls it (it asks first).",
                     How::Found(_) => "Lobby found it on your drive: deletes its folder, its app-menu entry, and if you like its Windows setup.",
-                    _ => "Deletes its files, its app-menu entry, and if you like its Wine prefix.",
+                    _ => "Deletes its files, its app-menu entry, and if you like its Windows setup.",
                 });
             }
             several => row.set_subtitle(&format!("It's here {}: {}.", times(several.len()), several.iter().map(|(_, h)| copy_line(h)).collect::<Vec<_>>().join("; "))),
@@ -3198,14 +3206,14 @@ impl Ui {
                 a.set_body(&format!("{body}\n\n{note}"));
             }
         });
-        let check = gtk::CheckButton::builder().label("Also delete its Wine prefix").build();
+        let check = gtk::CheckButton::builder().label("Also delete its Windows setup").build();
         if let Some(prefix) = crate::log::timed("question: its prefix", || crate::uninstall::prefix(&game)) {
             let shared = crate::log::timed("question: other games in its prefix", || crate::uninstall::prefix_shared_with(&prefix, &game, &self.lib.borrow().games));
             let cloud = crate::log::timed("question: cloud saves?", || crate::stores::installed_in(&game).filter(|(s, i)| crate::stores::saves::supported(*s, i)).map(|(s, _)| s.name()));
             let note = if !shared.is_empty() {
                 check.set_sensitive(false);
                 let names = if shared.len() > 3 { format!("{} other games ({}, …)", shared.len(), shared[..3].join(", ")) } else { shared.join(", ") };
-                format!("Its Wine prefix stays: {names} run in it too.")
+                format!("Its Windows setup stays: {names} run in it too.")
             } else {
                 check.set_active(true);
                 match cloud {
@@ -4863,7 +4871,7 @@ impl Ui {
                 glib::spawn_future_local(async move {
                     let alert = adw::AlertDialog::new(
                         Some(&format!("{} needs the {}", game.name, client.name)),
-                        Some(&format!("It only starts with the {0}, which checks your copy. Lobby can install the {0} into a Wine setup of its own (a few minutes). Then the game starts and the {0} asks you to sign in.", client.name)),
+                        Some(&format!("It only starts with the {0}, which checks your copy. Lobby can install the {0} into a Windows setup of its own (a few minutes). Then the game starts and the {0} asks you to sign in.", client.name)),
                     );
                     alert.add_responses(&[("cancel", "Not now"), ("install", &format!("Install the {}", client.name))]);
                     alert.set_response_appearance("install", adw::ResponseAppearance::Suggested);
@@ -4886,7 +4894,7 @@ impl Ui {
                     if !battlenet::installed() {
                         let alert = adw::AlertDialog::new(
                             Some(&format!("{} needs Battle.net", game.name)),
-                            Some("Blizzard's games only start through Blizzard's Battle.net app, which signs you in. Lobby can install it (5 MB, then it downloads the rest) into a Wine setup of its own. Its installer opens: follow it, then sign in to your Blizzard account in Battle.net."),
+                            Some("Blizzard's games only start through Blizzard's Battle.net app, which signs you in. Lobby can install it (5 MB, then it downloads the rest) into a Windows setup of its own. Its installer opens: follow it, then sign in to your Blizzard account in Battle.net."),
                         );
                         alert.add_responses(&[("cancel", "Not now"), ("install", "Install Battle.net")]);
                         alert.set_response_appearance("install", adw::ResponseAppearance::Suggested);
@@ -5485,7 +5493,7 @@ impl Ui {
             // Shared with other games (Heroic's shared prefix): a copy of its own frees it.
             let shares = crate::stores::installed_in(game).is_some_and(|(s, id)| crate::stores::wine_setup(s, &id).is_some()) && !crate::import::sharing(game, &self.lib.borrow().games).1.is_empty();
             if shares {
-                let row = adw::ActionRow::builder().title("Its own Wine setup").subtitle("A copy of the shared one, with its settings and saves, used only by this game: then any Proton can be picked for it. The other games keep the shared one.").subtitle_lines(0).build();
+                let row = adw::ActionRow::builder().title("Its own Windows setup").subtitle("A copy of the shared one, with its settings and saves, used only by this game: then any Proton can be picked for it. The other games keep the shared one.").subtitle_lines(0).build();
                 let button = gtk::Button::builder().label("Give it its own").valign(gtk::Align::Center).build();
                 row.add_suffix(&button);
                 group.add(&row);
@@ -5496,8 +5504,8 @@ impl Ui {
                     glib::spawn_future_local(async move {
                         let name = g.name.clone();
                         match gio::spawn_blocking(move || crate::import::own_prefix(&g, &all)).await.unwrap_or_else(|_| Err("It stopped with an error.".into())) {
-                            Ok(_) => u.toast(&format!("{name} has its own Wine setup now: open its page again to pick its Proton.")),
-                            Err(e) => u.alert(&format!("{name} couldn't get its own Wine setup"), &e),
+                            Ok(_) => u.toast(&format!("{name} has its own Windows setup now: open its page again to pick its Proton.")),
+                            Err(e) => u.alert(&format!("{name} couldn't get its own Windows setup"), &e),
                         }
                         u.rescan();
                     });

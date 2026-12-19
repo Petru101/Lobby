@@ -139,8 +139,8 @@ pub fn take_over(home: &Home) -> Result<Vec<String>, String> {
 
 fn line(title: &str, store: Store, setup: Option<&WineSetup>) -> String {
     match setup {
-        Some(WineSetup { prefix, proton: Some(proton) }) => format!("{title} ({}): keeps its Wine prefix {} and {}.", store.name(), prefix.display(), proton.file_name().map_or_else(|| proton.display().to_string(), |n| n.to_string_lossy().into_owned())),
-        Some(WineSetup { prefix, proton: None }) => format!("{title} ({}): keeps its Wine prefix {}.", store.name(), prefix.display()),
+        Some(WineSetup { prefix, proton: Some(proton) }) => format!("{title} ({}): keeps its Windows setup {} and {}.", store.name(), prefix.display(), proton.file_name().map_or_else(|| proton.display().to_string(), |n| n.to_string_lossy().into_owned())),
+        Some(WineSetup { prefix, proton: None }) => format!("{title} ({}): keeps its Windows setup {}.", store.name(), prefix.display()),
         None => format!("{title} ({}): gamefix sets it up the first time it's played.", store.name()),
     }
 }

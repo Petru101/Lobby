@@ -190,7 +190,7 @@ pub fn why(command: &[String], log: &str) -> Option<String> {
         return Some(format!("A Linux library it needs is missing: {lib}."));
     }
     if find("err:mscoree").is_some() || find("CLR error").is_some() {
-        return Some("It needs .NET, which its Wine setup doesn't have.".into());
+        return Some("It needs .NET, which its Windows setup doesn't have.".into());
     }
     if ["vkCreateInstance", "VK_ERROR_", "DXVK: No adapters", "Failed to create Vulkan", "vkCreateDevice failed"].iter().any(|n| find(n).is_some()) {
         return Some("Vulkan, which draws it, didn't start: a graphics driver problem.".into());

@@ -48,7 +48,7 @@ impl Level {
     pub fn describe(self) -> &'static str {
         match self {
             Level::Standard => "Your files stay, but not your passwords, keys, browser profiles or sign-ins, and the game can't make itself start with your computer.",
-            Level::Isolated => "The game sees only its own folder and Wine prefix, with a home folder of its own: nothing else of yours.",
+            Level::Isolated => "The game sees only its own folder and Windows setup, with a home folder of its own: nothing else of yours.",
             Level::Off => "The game can do anything you can.",
         }
     }

@@ -10,6 +10,7 @@ mod drives;
 mod evdev;
 mod extras;
 mod fixing;
+mod guide;
 mod heal;
 mod free;
 mod import;
@@ -348,7 +349,7 @@ fn open_shortcut(slug: &str) -> Result<(), String> {
     let id = format!("shortcut-{slug}");
     let log = store::log_file(&id);
     launch::start(&s.name, &sandbox::wrap_id(&id, start_menu::command(&s)), s.program.parent(), &log).map_err(failed)?;
-    println!("Starting {} in {}'s Wine prefix. Its output goes to {}", s.name, s.place, log.display());
+    println!("Starting {} in {}'s Windows setup. Its output goes to {}", s.name, s.place, log.display());
     Ok(())
 }
 
@@ -704,7 +705,7 @@ fn windows_saves(query: &str, copy: bool) -> Result<(), String> {
             Saves::None if query.is_empty() => {}
             Saves::None => println!("{}: no saves of it found in a Windows user folder.", game.name),
             Saves::Cloud(cloud, f) => println!("{}: {}; {cloud} keeps them, so they come back by themselves.", game.name, line(&f)),
-            Saves::NoPrefix(f) => println!("{}: {}; its Wine prefix doesn't exist yet (play it once first).", game.name, line(&f)),
+            Saves::NoPrefix(f) => println!("{}: {}; its Windows setup doesn't exist yet (play it once first).", game.name, line(&f)),
             Saves::Found { found, prefix } => {
                 println!("{}: {} ({})", game.name, line(&found), prefix.display());
                 if copy && !query.is_empty() {
@@ -1380,7 +1381,7 @@ fn own_wine_setup(query: &str) -> Result<(), String> {
     let lib = Library::load().map_or_else(scan, Ok)?;
     let game = lib.find(query)?;
     let to = import::own_prefix(game, &lib.games)?;
-    println!("{} has a Wine setup of its own now: {} (a copy of the shared one; its Proton can be picked).", game.name, to.display());
+    println!("{} has a Windows setup of its own now: {} (a copy of the shared one; its Proton can be picked).", game.name, to.display());
     Ok(())
 }
 

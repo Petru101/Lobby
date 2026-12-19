@@ -364,9 +364,9 @@ fn uninstall_one(game: &Game, how: &How, all: &[Game], with_prefix: bool, severa
     if let (true, Some(p)) = (with_prefix, &prefix) {
         let shared = crate::log::timed("uninstall: other games in its prefix", || prefix_shared_with(p, game, all));
         if !shared.is_empty() {
-            done.push(format!("Kept its Wine prefix {}: {} run in it too.", p.display(), shared.join(", ")));
+            done.push(format!("Kept its Windows setup {}: {} run in it too.", p.display(), shared.join(", ")));
         } else if !deletable_prefix(p) {
-            done.push(format!("Kept {}: it doesn't look like a game's own Wine prefix.", p.display()));
+            done.push(format!("Kept {}: it doesn't look like a game's own Windows setup.", p.display()));
         } else {
             let mut safe = true;
             if let How::Store(store, id) = how {
@@ -375,12 +375,12 @@ fn uninstall_one(game: &Game, how: &How, all: &[Game], with_prefix: bool, severa
                     match crate::log::timed("uninstall: saves up", || saves::sync(*store, id, &env, Direction::Up)) {
                         Ok(saves::Synced::Conflict) => {
                             safe = false;
-                            done.push(format!("Kept its Wine prefix {}: its saves there and in {}'s cloud both changed since the last sync. Play it once from lobby to choose which to keep.", p.display(), store.name()));
+                            done.push(format!("Kept its Windows setup {}: its saves there and in {}'s cloud both changed since the last sync. Play it once from lobby to choose which to keep.", p.display(), store.name()));
                         }
                         Ok(_) => done.push(format!("✓ Its saves are in {}'s cloud.", store.name())),
                         Err(e) => {
                             safe = false;
-                            done.push(format!("Kept its Wine prefix {}: its saves couldn't be put in the cloud ({e}).", p.display()));
+                            done.push(format!("Kept its Windows setup {}: its saves couldn't be put in the cloud ({e}).", p.display()));
                         }
                     }
                 }
@@ -430,14 +430,14 @@ fn uninstall_one(game: &Game, how: &How, all: &[Game], with_prefix: bool, severa
         // A link (the setup is beside the game: `setups`): the setup itself goes, then the link.
         let target = fs::read_link(&p).ok().map(|t| if t.is_absolute() { t } else { p.parent().unwrap_or(Path::new("/")).join(t) });
         let whole = target.clone().unwrap_or_else(|| p.clone());
-        crate::log::timed("uninstall: deleting the prefix", || fs::remove_dir_all(&whole)).map_err(|e| format!("Couldn't delete its Wine prefix {}: {e}", whole.display()))?;
+        crate::log::timed("uninstall: deleting the prefix", || fs::remove_dir_all(&whole)).map_err(|e| format!("Couldn't delete its Windows setup {}: {e}", whole.display()))?;
         if target.is_some() {
             let _ = fs::remove_file(&p);
         }
         crate::setups::forget(&whole);
-        done.push(format!("✓ Deleted its Wine prefix {} (its settings and saves on this computer).", p.display()));
+        done.push(format!("✓ Deleted its Windows setup {} (its settings and saves on this computer).", p.display()));
     } else if let (false, Some(p)) = (with_prefix, &prefix) {
-        done.push(format!("Kept its Wine prefix {} (its settings and saves).", p.display()));
+        done.push(format!("Kept its Windows setup {} (its settings and saves).", p.display()));
     }
     Ok(done)
 }

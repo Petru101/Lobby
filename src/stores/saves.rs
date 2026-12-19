@@ -49,7 +49,7 @@ pub fn supported(store: Store, id: &str) -> bool {
 
 /// Moves saves between the game's Wine prefix and the store's cloud.
 pub fn sync(store: Store, id: &str, env: &[String], direction: Direction) -> Result<Synced, String> {
-    let prefix = prefix_of(env).ok_or("the game's Wine prefix isn't known")?;
+    let prefix = prefix_of(env).ok_or("the game's Windows setup isn't known")?;
     match store {
         Store::Epic => sync_epic(id, env, direction),
         Store::Gog => sync_gog(id, &prefix, direction),
@@ -207,7 +207,7 @@ pub fn make_prefix(env: &[String], umu: &str) -> Result<(), String> {
         command.env(k, v);
     }
     command.args(["wineboot", "-u"]);
-    output(command).map(|_| ()).map_err(|e| format!("Couldn't make the game's Wine prefix: {e}"))
+    output(command).map(|_| ()).map_err(|e| format!("Couldn't make the game's Windows setup: {e}"))
 }
 
 #[cfg(test)]

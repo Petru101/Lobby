@@ -144,7 +144,7 @@ fn plan_as_set_up(game: &Game) -> Plan {
     if let Some(e) = game.entries.iter().find(|e| e.prefix.is_some() && e.program.as_ref().is_some_and(|p| windows_program(p))) {
         let program = e.program.as_ref().unwrap();
         let (program, args) = gamefix::binary::unreal_bootstrap(program).unwrap_or((program.clone(), String::new()));
-        return umu_plan(&program, e.prefix.as_ref().unwrap(), &args, "umu-run, in the Wine prefix it was installed into");
+        return umu_plan(&program, e.prefix.as_ref().unwrap(), &args, "umu-run, in the Windows setup it was installed into");
     }
     // Another launcher's game Lobby can't start from its settings (a runner like DOSBox or an
     // emulator, a Faugus game it hands to Steam, settings Lobby can't read): gamefix sets it up
@@ -175,7 +175,7 @@ impl Plan {
             Plan::BattleNet { .. } => "Starts with Battle.net, which signs you in.".into(),
             Plan::NeedsClient { client, .. } => {
                 let name = crate::clients::by_id(client).map_or("its store's app", |c| c.name);
-                format!("It only starts with the {name}. The first time you play, Lobby installs the {name} into a Wine setup of its own, and you sign in.")
+                format!("It only starts with the {name}. The first time you play, Lobby installs the {name} into a Windows setup of its own, and you sign in.")
             }
             Plan::Cannot(why) => why.clone(),
         }
@@ -352,11 +352,11 @@ pub fn proton_and_prefix(game: &Game, plan: &Plan) -> (Option<PathBuf>, Option<P
 pub fn proton_unsupported(game: &Game, plan: &Plan) -> Option<String> {
     match plan {
         Plan::Run { command, .. } if command.first().is_some_and(|w| w == "steam") => Some("Steam starts it: pick its Proton in Steam (the game's Properties, Compatibility).".into()),
-        Plan::BattleNet { .. } => Some("It runs in Battle.net's Wine setup, which every Blizzard game shares, with Battle.net's Proton.".into()),
-        Plan::NeedsClient { .. } => Some("It runs in its store app's Wine setup, which that store's games share, with the app's Proton.".into()),
+        Plan::BattleNet { .. } => Some("It runs in Battle.net's Windows setup, which every Blizzard game shares, with Battle.net's Proton.".into()),
+        Plan::NeedsClient { .. } => Some("It runs in its store app's Windows setup, which that store's games share, with the app's Proton.".into()),
         Plan::Cannot(why) => Some(why.clone()),
         Plan::SetUp(_) => None,
-        Plan::Run { .. } if crate::clients::needed(game).is_some() => Some("It runs in its store app's Wine setup, which that store's games share, with the app's Proton.".into()),
+        Plan::Run { .. } if crate::clients::needed(game).is_some() => Some("It runs in its store app's Windows setup, which that store's games share, with the app's Proton.".into()),
         Plan::Run { command, .. } if proton_and_prefix(game, plan).0.is_none() && !command.iter().any(|w| crate::runtime::is_umu(w)) => Some("It doesn't run through Proton (a Linux game, or a program that runs it its own way).".into()),
         Plan::Run { .. } => None,
     }
@@ -377,7 +377,7 @@ pub fn proton_locked(game: &Game, plan: &Plan, all: &[Game]) -> Option<String> {
         [a, b] => format!("{a} and {b}"),
         [a, b, rest @ ..] => format!("{a}, {b} and {} more", rest.len()),
     };
-    Some(format!("Its Wine setup is shared with {names}: a Proton changes it for all of them, so it keeps the one it has."))
+    Some(format!("Its Windows setup is shared with {names}: a Proton changes it for all of them, so it keeps the one it has."))
 }
 
 /// What starting the game with another Proton may do to its Wine prefix, when it's more than
@@ -398,7 +398,7 @@ pub fn proton_change_risk(prefix: Option<&Path>, to: &Path) -> Option<String> {
         return None;
     }
     let what = if family(&from) == family(&to_name) { "an older version" } else { "another kind of Proton" };
-    Some(format!("Its Wine setup was made with {from}, and {to_name} is {what}. Proton changes a Wine setup to its own version when it starts, so the game may lose its settings or not start; going back to {from} afterwards may not fix it."))
+    Some(format!("Its Windows setup was made with {from}, and {to_name} is {what}. Proton changes a Windows setup to its own version when it starts, so the game may lose its settings or not start; going back to {from} afterwards may not fix it."))
 }
 
 /// Why Lobby can't protect the game the way it starts, if it can't.
@@ -677,7 +677,7 @@ fn store_plan(game: &Game) -> Option<Plan> {
     }
     let lobby = crate::me().display().to_string();
     let setup = match crate::stores::wine_setup(store, &id) {
-        Some(s) => format!("in the Wine prefix it had in Heroic, {}", s.prefix.display()),
+        Some(s) => format!("in the Windows setup it had in Heroic, {}", s.prefix.display()),
         None => "as its gamefix setup runs it".to_string(),
     };
     let how = match store {

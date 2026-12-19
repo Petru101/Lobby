@@ -317,11 +317,11 @@ pub fn run(games: &[Game], dry: bool) -> Vec<String> {
             [] => String::new(),
         };
         if dry {
-            done.push(format!("{who}: its Wine setup {} moves to {}, with a link left behind.", from.display(), to.display()));
+            done.push(format!("{who}: its Windows setup {} moves to {}, with a link left behind.", from.display(), to.display()));
             continue;
         }
         if in_use(&from) {
-            done.push(format!("{who}: its Wine setup {} is in use; it moves next time.", from.display()));
+            done.push(format!("{who}: its Windows setup {} is in use; it moves next time.", from.display()));
             continue;
         }
         let moved = fs::create_dir_all(to.parent().unwrap()).and_then(|()| fs::rename(&from, &to)).and_then(|()| std::os::unix::fs::symlink(&to, &from));
@@ -329,11 +329,11 @@ pub fn run(games: &[Game], dry: bool) -> Vec<String> {
             Ok(()) => {
                 let_launchers_see(&to, to.parent().unwrap_or(&to));
                 crate::log::line(&format!("import: {} → {} ({who})", from.display(), to.display()));
-                done.push(format!("✓ {who}: Wine setup moved to {} (a link stays at {}).", to.display(), from.display()));
+                done.push(format!("✓ {who}: Windows setup moved to {} (a link stays at {}).", to.display(), from.display()));
             }
             Err(e) => {
                 crate::log::line(&format!("import: {} not moved: {e}", from.display()));
-                done.push(format!("{who}: its Wine setup {} couldn't be moved: {e}", from.display()));
+                done.push(format!("{who}: its Windows setup {} couldn't be moved: {e}", from.display()));
             }
         }
     }
@@ -384,15 +384,15 @@ pub fn sharing(game: &Game, all: &[Game]) -> (Option<PathBuf>, Vec<String>) {
 /// on btrfs: no room taken until they differ), on the same drive, in Lobby's folder. Only for
 /// a store game Lobby keeps the Wine setup of (Heroic's shared prefix). Returns the copy.
 pub fn own_prefix(game: &Game, all: &[Game]) -> Result<PathBuf, String> {
-    let (store, id) = crate::stores::installed_in(game).ok_or("Only an Epic or GOG game Lobby took over from Heroic can be given its own Wine setup this way.")?;
-    let setup = crate::stores::wine_setup(store, &id).ok_or("It has no Wine setup of Heroic's to copy.")?;
+    let (store, id) = crate::stores::installed_in(game).ok_or("Only an Epic or GOG game Lobby took over from Heroic can be given its own Windows setup this way.")?;
+    let setup = crate::stores::wine_setup(store, &id).ok_or("It has no Windows setup of Heroic's to copy.")?;
     let (_, others) = sharing(game, all);
     if others.is_empty() {
-        return Err("Its Wine setup is its own already.".into());
+        return Err("Its Windows setup is its own already.".into());
     }
     let from = fs::canonicalize(unit(&setup.prefix)).map_err(|e| format!("{}: {e}", setup.prefix.display()))?;
     if in_use(&from) {
-        return Err("Something runs in its Wine setup now: close it first.".into());
+        return Err("Something runs in its Windows setup now: close it first.".into());
     }
     let name = game.folder().and_then(|f| f.file_name()).map_or_else(|| game.id.clone(), |n| n.to_string_lossy().into_owned());
     let base = home_for(&from).and_then(|p| p.parent().map(Path::to_path_buf)).ok_or("no folder for it")?;
@@ -404,7 +404,7 @@ pub fn own_prefix(game: &Game, all: &[Game]) -> Result<PathBuf, String> {
         return Err(format!("Couldn't copy {}.", from.display()));
     }
     crate::stores::save_wine_setup(store, &id, crate::stores::WineSetup { prefix: to.clone(), proton: setup.proton })?;
-    crate::log::line(&format!("import: {} got its own Wine setup {} (from {})", game.name, to.display(), from.display()));
+    crate::log::line(&format!("import: {} got its own Windows setup {} (from {})", game.name, to.display(), from.display()));
     Ok(to)
 }
 

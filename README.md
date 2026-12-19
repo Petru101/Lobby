@@ -49,6 +49,8 @@ Fedora 44 and Arch.
   to play, the shoulder buttons for pages and the triggers for sources.
 - **Saves from Windows.** It finds a game's saves in a Windows install or backup on another
   drive and copies them into the game's Wine prefix.
+- **Explains itself.** How Lobby Works, in its menu, answers what someone coming from Windows
+  asks: where the C: drive went, what a Windows setup is, where the saves are.
 - **Free games.** Epic's weekly free games and others, with a reminder, claimed in Lobby.
 
 ## Installing
