@@ -5,7 +5,7 @@
 //! copy in userdata/<user>/<app>/remote, and GOG's and Epic's for games Lobby installed. Only
 //! what's there: a game not played yet has none.
 
-use crate::library::{Game, Key, Source};
+use crate::library::{Game, Key, Kind, Source};
 use crate::stores::Store;
 use crate::windows_saves::{expand, index, paths_for, prefix_user};
 use std::path::{Path, PathBuf};
@@ -57,7 +57,9 @@ pub fn find(game: &Game) -> Vec<SaveFolder> {
     // Where the game's engine keeps saves, for games the manifest doesn't know (most itch.io
     // games): Unity's persistentDataPath (its *_Data/app.info names the company and product),
     // an Unreal project's Saved/SaveGames, RPG Maker MV/MZ's save folder.
-    if let Some(program) = game.program() {
+    // Every program it's listed with: an Unreal game's own is deep in its folder, and the one
+    // beside it only starts that.
+    for program in game.entries.iter().filter(|e| e.kind == Kind::Game).filter_map(|e| e.program.as_deref()) {
         for (path, what) in engine_folders(program, prefix.as_deref(), &homes) {
             add(path, what);
         }
@@ -88,6 +90,11 @@ pub fn find(game: &Game) -> Vec<SaveFolder> {
         _ => {}
     }
 
+    // Still nothing: a save folder by its name in the game's own folder.
+    if out.is_empty() {
+        out.extend(folder.as_deref().map(named_saves).unwrap_or_default().into_iter().map(|path| SaveFolder { path, what: "Saves" }));
+    }
+
     // Not a folder holding many things: the game's folder itself is fine (some keep saves
     // beside the program), a user folder isn't.
     let user = prefix.as_deref().map(prefix_user);
@@ -115,10 +122,13 @@ fn engine_folders(program: &Path, prefix: Option<&Path>, homes: &[PathBuf]) -> V
             }
         }
     }
-    // Unreal: <Project>/Binaries/<Platform>/<program>.
+    // Unreal: <Project>/Binaries/<Platform>/<program>, or a program beside <Project> that starts it.
     let parts: Vec<String> = program.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-    if let Some(i) = parts.iter().rposition(|p| p == "Binaries").filter(|&i| i > 0) {
-        let project = &parts[i - 1];
+    let projects: Vec<String> = match parts.iter().rposition(|p| p == "Binaries").filter(|&i| i > 0) {
+        Some(i) => vec![parts[i - 1].clone()],
+        None => std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.path().join("Binaries").is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect(),
+    };
+    for project in projects.iter().filter(|p| *p != "Engine") {
         if let Some(u) = &user {
             out.push((u.join("AppData/Local").join(project).join("Saved/SaveGames"), "Saves"));
         }
@@ -134,6 +144,36 @@ fn engine_folders(program: &Path, prefix: Option<&Path>, homes: &[PathBuf]) -> V
     // A Switch game packed with its emulator (yuzu's family: Eden, Lichii ...), which keeps its
     // data in "user" beside the program: the console's save storage.
     out.push((dir.join("user/nand/user/save"), "Saves"));
+    out
+}
+
+/// Folders named for saves in a game's own folder ("Saves", an Electron game's
+/// resources/app/save) that the game has written in: a file in them is newer than the game's
+/// folder by more than an install takes. A folder of pictures can be called "save" too.
+fn named_saves(folder: &Path) -> Vec<PathBuf> {
+    const NAMES: &[&str] = &["save", "saves", "savegame", "savegames", "saved games", "savedgames", "savedata", "save data", "gamesaves"];
+    const INSTALLING: std::time::Duration = std::time::Duration::from_secs(20 * 60);
+    let Some(after) = std::fs::metadata(folder).and_then(|m| m.created()).ok().and_then(|t| t.checked_add(INSTALLING)) else { return Vec::new() };
+    let (mut out, mut look, mut left) = (Vec::new(), vec![(folder.to_path_buf(), 0)], 500);
+    while let Some((dir, depth)) = look.pop().filter(|_| left > 0) {
+        left -= 1;
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())) {
+            let (path, name) = (e.path(), e.file_name().to_string_lossy().to_lowercase());
+            if name == "drive_c" {
+                continue;
+            }
+            if NAMES.contains(&name.as_str()) {
+                let mut files = Vec::new();
+                crate::windows_saves::files_under(&path, &mut files);
+                if files.iter().any(|f| std::fs::metadata(f).and_then(|m| m.modified()).is_ok_and(|t| t > after)) {
+                    out.push(path);
+                }
+            } else if depth < 2 {
+                look.push((path, depth + 1));
+            }
+        }
+    }
+    out.sort();
     out
 }
 
@@ -191,6 +231,27 @@ fn resolve(base: &Path, rest: &str, user: &str) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saves_in_the_games_own_folder() {
+        use std::time::{Duration, SystemTime};
+        let dir = std::env::temp_dir().join(format!("lobby-named-saves-{}", std::process::id()));
+        for d in ["Saves", "resources/app/save", "art/save"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+            let f = std::fs::File::create(dir.join(d).join("1")).unwrap();
+            // Written an hour after the install, but the last one came with the game.
+            f.set_modified(if d.starts_with("art") { SystemTime::now() } else { SystemTime::now() + Duration::from_secs(3600) }).unwrap();
+        }
+        assert_eq!(named_saves(&dir), vec![dir.join("Saves"), dir.join("resources/app/save")]);
+        // Unreal's, from the program beside the project.
+        for d in ["TUE_Game/Binaries/Win64", "Engine/Binaries", "pfx/drive_c/users/steamuser"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        let found: Vec<PathBuf> = engine_folders(&dir.join("Start.exe"), Some(&dir.join("pfx")), &[]).into_iter().map(|(p, _)| p).collect();
+        assert!(found.contains(&dir.join("pfx/drive_c/users/steamuser/AppData/Local/TUE_Game/Saved/SaveGames")));
+        assert!(!found.iter().any(|p| p.ends_with("Engine/Saved/SaveGames")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn paths_in_a_prefix() {

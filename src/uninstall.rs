@@ -300,7 +300,7 @@ pub fn gamefix_record(game: &Game) -> Option<PathBuf> {
     let entries: Vec<&PathBuf> = game.entries.iter().flat_map(|e| e.keys.iter()).filter_map(|k| if let Key::Desktop(p) = k { Some(p) } else { None }).collect();
     let dir = PathBuf::from(std::env::var_os("HOME")?).join(".local/share/gamefix/games");
     fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|record| {
-        fs::read_to_string(record).unwrap_or_default().lines().any(|l| l.strip_prefix("created\t").is_some_and(|f| entries.iter().any(|e| e.as_path() == Path::new(f))))
+        fs::read_to_string(record).unwrap_or_default().lines().any(|l| l.strip_prefix("created\t").is_some_and(|f| entries.iter().any(|e| crate::library::norm(e) == crate::library::norm(Path::new(f)))))
     })
 }
 
@@ -343,6 +343,10 @@ fn uninstall_one(game: &Game, how: &How, all: &[Game], with_prefix: bool, severa
         How::Store(store, id) => store.installed().into_iter().find(|g| &g.id == id).map(|g| g.folder),
         How::Folder(f) | How::SteamCopy(f, _) | How::Found(f) => Some(f.clone()),
         How::Steam(id) => {
+            // Steam deletes its Windows setup with it.
+            if let Err(e) = crate::backups::take(game, "before uninstalling") {
+                crate::log::line(&format!("saves not backed up: {}: {e}", game.name));
+            }
             crate::launch::start("Steam", &["steam".into(), format!("steam://uninstall/{id}")], None, &crate::store::log_file(&game.id))?;
             return Ok(vec![if several { "Steam asks you to confirm, then uninstalls its Steam copy." } else { "Steam asks you to confirm, then uninstalls it." }.into()]);
         }

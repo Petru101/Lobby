@@ -170,3 +170,9 @@ flowboxchild .play-button.stop-button {
   background: alpha(black, 0.75);
   color: white;
 }
+
+/* A game's cover in Saved games. */
+.saved-game-cover {
+  border-radius: 4px;
+  background: alpha(currentColor, 0.1);
+}

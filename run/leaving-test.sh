@@ -4,6 +4,8 @@
 # made-up home with three small games and no drives, so nothing real can be deleted.
 # Delta Quest is a Steam game; STEAM_GONE=<s> removes it that long after the window starts, as
 # Steam does. EXTRA=<VAR=value> is for the window. The picture is in that home (out.png).
+# SAVES=1 gives Alpha and Beta Quest saves in their own folders; BACK=<s> puts Alpha Quest's folder
+# back without them that long after the window starts, as installing it again does.
 # LOCK=<file or folder in that home> can't be deleted (for a delete that fails).
 dir=$(cd "$(dirname "$0")/.." && pwd)
 t=$(realpath "$HOME")/.cache/lobby-test/leaving
@@ -17,6 +19,10 @@ for g in Alpha Beta Gamma; do
     (cd "$t/home/Games" && python3 -c "import shutil,sys; shutil.make_archive(sys.argv[1], 'zip', '.', sys.argv[2])" "$t/home/Downloads/$g Quest" "$g Quest")
     echo "$HOME/Downloads/$g Quest.zip" > "$f/.lobby-download"
 done
+if [ -n "$SAVES" ]; then
+    cp -r "$t/home/Games/Alpha Quest" "$t/again"
+    for g in Alpha Beta; do mkdir "$t/home/Games/$g Quest/Saves"; echo "$g's progress" > "$t/home/Games/$g Quest/Saves/1.sav"; touch -d "+1 hour" "$t/home/Games/$g Quest/Saves/1.sav"; done
+fi
 lib="$t/home/.local/share/Steam/steamapps"
 printf '"libraryfolders"\n{\n\t"0"\n\t{\n\t\t"path"\t\t"%s"\n\t}\n}\n' "$real/.local/share/Steam" > "$lib/libraryfolders.vdf"
 mkdir -p "$lib/common/Delta Quest"; cp /bin/true "$lib/common/Delta Quest/delta.x86_64"
@@ -30,6 +36,9 @@ chmod +x "$t/run.sh"
 host-spawn "$t/run.sh" scan > "$t/scan.txt" 2>&1
 host-spawn "$t/run.sh" leftovers >> "$t/scan.txt" 2>&1
 [ -n "$STEAM_GONE" ] && (sleep "$STEAM_GONE"; rm -r "$lib/appmanifest_999990.acf" "$lib/common/Delta Quest"; echo "do: Steam removed Delta Quest") &
+[ -n "$BACK" ] && (sleep "$BACK"; cp -r "$t/again" "$t/home/Games/Alpha Quest"; echo "do: Alpha Quest is installed again") &
 LOBBY_BIN=$t/run.sh "$dir/run/snapshot.sh" "$real/out.png" $EXTRA LOBBY_SNAPSHOT_DO="$1" LOBBY_SNAPSHOT_SLOW="$2" 2>&1 | grep "^do:\|panicked\|CRITICAL"
 [ -n "$SHOW" ] && cat "$t/scan.txt"
 echo "left in Games: $(ls "$t/home/Games" | tr '\n' ',') in Downloads: $(ls "$t/home/Downloads" | tr '\n' ',')"
+[ -n "$SAVES" ] && (cd "$t/home" && find Games -name "*.sav" -exec grep -H . {} +; echo "copies kept:"; find .local/share/lobby/save-backups -type f; echo "in the Trash:"; find .local/share/Trash -name "*.sav")
+exit 0

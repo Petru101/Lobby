@@ -345,7 +345,9 @@ impl Drop for Sandboxed {
 /// The game's command (`env` words and all) in its sandbox. `env` is what the caller adds to
 /// the command's environment (the paths in both are what the game gets to use).
 pub fn command(game: &Game, env: &[(String, String)], words: &[String], cwd: Option<&Path>) -> Result<Sandboxed, String> {
-    let words: Vec<String> = words.iter().map(|w| umu_by_real_path(w)).collect();
+    let words: Vec<String> = words.iter().map(|w| setup_by_real_path(&umu_by_real_path(w), &game.id)).collect();
+    let env: Vec<(String, String)> = env.iter().map(|(k, v)| (k.clone(), setup_by_real_path(&format!("{k}={v}"), &game.id)[k.len() + 1..].to_string())).collect();
+    let env = &env[..];
     // A Proton that moved since the game was set up (app-menu entries and shortcuts come here
     // with the old place).
     let words = crate::launch::proton_found(words);
@@ -853,6 +855,23 @@ fn too_wide(folder: &Path, home: &Path) -> bool {
         || crate::sources::Home::find().is_some_and(|h| crate::sources::folders::roots(&h).iter().any(|r| real(r) == dir))
 }
 
+/// The Windows setup named in a `WINEPREFIX=` word by its real path when that's a link to it
+/// (kept beside the game: `setups`). The link isn't there in an isolated home, so Proton made a
+/// new, empty setup in that home, and the game's saves went where nothing finds them. One made
+/// that way becomes the game's, when its own is still empty.
+fn setup_by_real_path(word: &str, id: &str) -> String {
+    let Some(link) = word.strip_prefix("WINEPREFIX=").map(Path::new).filter(|p| p.is_symlink()) else { return word.to_string() };
+    let setup = real(link);
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let stray = [home.as_path(), &real(&home)].into_iter().find_map(|h| link.strip_prefix(h).ok()).map(|rest| crate::store::dir().join("sandboxes").join(id).join(rest));
+    if let Some(stray) = stray.filter(|s| s.join("drive_c").is_dir() && fs::read_dir(&setup).is_ok_and(|mut d| d.next().is_none())) {
+        let moved = fs::remove_dir(&setup).map_err(|e| e.to_string()).and_then(|()| crate::setups::carry(&stray, &setup));
+        let _ = fs::create_dir_all(&setup);
+        crate::log::line(&format!("windows setup made in {}'s own home: {} to {}", id, moved.map_or_else(|e| format!("not moved ({e})"), |()| "moved".into()), setup.display()));
+    }
+    format!("WINEPREFIX={}", setup.display())
+}
+
 /// Absolute paths the command names (its words, `NAME=value` words and variables, values split
 /// at ':'), as they are: a program, a jar, PATH's folders, gamefix's sound settings.
 /// umu-run by its real path: Lobby's own (in its folder in the home) is then there, read-only,
@@ -1007,6 +1026,20 @@ mod tests {
         assert_eq!(umu_by_real_path(&link), real(&dir.join("umu-run-1.4.4")).display().to_string());
         assert_eq!(umu_by_real_path("/usr/bin/true"), "/usr/bin/true");
         assert_eq!(umu_by_real_path("/no/such/umu-run"), "/no/such/umu-run");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A Windows setup beside its game, named by the link to it, as an isolated home lacks it.
+    #[test]
+    fn a_linked_windows_setup_is_named_by_its_real_path() {
+        let dir = std::env::temp_dir().join(format!("lobby-setup-link-{}", std::process::id()));
+        fs::create_dir_all(dir.join(".Game (Windows setup)")).unwrap();
+        fs::create_dir_all(dir.join("central/own")).unwrap();
+        std::os::unix::fs::symlink(dir.join(".Game (Windows setup)"), dir.join("central/game")).unwrap();
+        let word = |p: &str| format!("WINEPREFIX={}", dir.join(p).display());
+        assert_eq!(setup_by_real_path(&word("central/game"), "g"), format!("WINEPREFIX={}", real(&dir.join(".Game (Windows setup)")).display()));
+        assert_eq!(setup_by_real_path(&word("central/own"), "g"), word("central/own"));
+        assert_eq!(setup_by_real_path("PROTONPATH=/x", "g"), "PROTONPATH=/x");
         fs::remove_dir_all(&dir).unwrap();
     }
 

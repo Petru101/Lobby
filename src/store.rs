@@ -146,13 +146,14 @@ impl Library {
     }
 
     /// Forgets missing games with nothing to keep: never played, nothing set (launch options,
-    /// protection, a cover, hidden, a favourite, frame rate, a Proton). Not those on a drive
+    /// protection, a cover, hidden, a favourite, frame rate, a Proton) and no save backups (`saved`:
+    /// Saved games shows its name and cover). Not those on a drive
     /// plugged in but not opened (`closed`: its banner counts them). Once found again they're
     /// new. (Hundreds built up: old Epic marketplace assets, the files of a drive since
     /// formatted, tools once taken for games.)
-    pub fn forget_missing(&mut self, closed: &[String]) {
+    pub fn forget_missing(&mut self, closed: &[String], saved: &std::collections::HashSet<String>) {
         self.games.retain(|g| {
-            let kept = g.played.is_some() || g.launch_options.is_some() || !g.protection.is_default() || g.chosen_cover.is_some() || g.hidden || g.favourite || g.frame_rate || g.proton.is_some() || g.controller.is_some();
+            let kept = g.played.is_some() || g.launch_options.is_some() || !g.protection.is_default() || g.chosen_cover.is_some() || g.hidden || g.favourite || g.frame_rate || g.proton.is_some() || g.controller.is_some() || saved.contains(&g.id);
             let closed_drive = g.entries.iter().flat_map(|e| [e.folder.as_deref(), e.program.as_deref()]).flatten().any(|p| crate::drives::on_closed(p, closed));
             !g.gone || kept || closed_drive
         });
@@ -255,9 +256,11 @@ mod tests {
         assert!(lib.games.iter().any(|g| g.name == "Brotato" && g.gone));
         // Brotato, never played nor set up, is forgotten, unless its drive is only closed.
         lib.get_mut("brotato").unwrap().entries[0].folder = Some("/run/media/u/Games/Brotato".into());
-        lib.forget_missing(&["Games".into()]);
+        lib.forget_missing(&["Games".into()], &Default::default());
         assert!(lib.games.iter().any(|g| g.name == "Brotato"));
-        lib.forget_missing(&[]);
+        lib.forget_missing(&[], &["brotato".to_string()].into());
+        assert!(lib.games.iter().any(|g| g.name == "Brotato"));
+        lib.forget_missing(&[], &Default::default());
         assert!(!lib.games.iter().any(|g| g.name == "Brotato"));
         // Its kept cover stays when no source gives one, and is replaced by a new one.
         lib.get_mut("valheim").unwrap().kept_cover = Some("/kept/a.jpg".into());

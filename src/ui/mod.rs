@@ -3,6 +3,7 @@
 
 mod covers;
 mod pad;
+mod saves;
 mod shortcuts;
 
 use crate::appimage::Updates;
@@ -535,6 +536,8 @@ struct Ui {
     /// The game page open now, and what on it follows the work on its game
     /// (`show_page_state`): buttons, with their own words and whether they work when nothing
     /// runs, and its downloads' rows with their Delete button.
+    /// Games whose saves were offered back while the window's open (`offer_saves`).
+    saves_offered: RefCell<HashSet<String>>,
     open_page: RefCell<Option<(String, glib::WeakRef<adw::Dialog>)>>,
     page_buttons: RefCell<Vec<(String, glib::WeakRef<gtk::Button>, &'static str, bool)>>,
     download_rows: RefCell<Vec<(crate::leftovers::Leftover, glib::WeakRef<adw::ActionRow>, glib::WeakRef<gtk::Button>)>>,
@@ -565,6 +568,7 @@ fn build(app: &adw::Application) {
         b
     };
     let accounts_button = menu_item("Store Accounts");
+    let saves_button = menu_item("Saved Games");
     let places_button = menu_item("Where Lobby Looks");
     let shortcuts_button = menu_item("App Menu Shortcuts");
     let setups_button = menu_item("Windows Setups");
@@ -695,7 +699,7 @@ fn build(app: &adw::Application) {
     toasts.set_child(Some(&toolbar));
     window.set_content(Some(&toasts));
 
-    let ui = Rc::new(Ui { window: window.clone(), count, toasts, stack, flow: flow.clone(), search: search.clone(), rescan_button: rescan_button.clone(), lib: RefCell::new(Library::load().unwrap_or_default()), sort_keys: RefCell::default(), fills: Cell::new(0), later: RefCell::default(), cards: RefCell::default(), recent_cards: RefCell::default(), recent_order: RefCell::default(), busy_asked: Cell::new(false), busy_turn: Cell::new(0), page: Cell::new(Page::Installed), origin: Cell::new(Origin::All), leftovers: RefCell::default(), leftover_banner: leftover_banner.clone(), closed: RefCell::default(), closed_banner: closed_banner.clone(), read_only_banner: read_only_banner.clone(), online_warnings: RefCell::default(), failures_seen: Cell::new(crate::store::now()), opened: crate::store::now(), steam_shown: RefCell::default(), steam_log: Cell::new((0, 0)), offer_leftover: RefCell::default(), pages: RefCell::default(), pad_return: RefCell::default(), pad_closing: Cell::new(false), pad_pending: Cell::new(None), origins: RefCell::default(), sort: Cell::new(Sort::load()), facts: RefCell::default(), values: RefCell::default(), recent: recent.clone(), recent_box: recent_box.clone(), recent_shown: RefCell::default(), measuring: Cell::new(false), show: Cell::new(Show::load()), running: RefCell::default(), run_widgets: RefCell::default(), looking_for_running: Cell::new(false), scanning: Cell::new(false), scan_again: Cell::new(false), refreshing_stores: Cell::new(false), free_button: free_button.clone(), installing: RefCell::default(), bars: RefCell::default(), just_installed: RefCell::default(), downloading: RefCell::default(), looking_for_downloads: Cell::new(false), asked_apparmor: Cell::new(false), steam_watch: RefCell::default(), steam_installed: RefCell::default(), steam_looking: Cell::new(false), scans: Cell::new(0), uninstalled: RefCell::default(), deleting: RefCell::default(), open_page: RefCell::default(), page_buttons: RefCell::default(), download_rows: RefCell::default(), busy, busy_label, busy_spinner });
+    let ui = Rc::new(Ui { window: window.clone(), count, toasts, stack, flow: flow.clone(), search: search.clone(), rescan_button: rescan_button.clone(), lib: RefCell::new(Library::load().unwrap_or_default()), sort_keys: RefCell::default(), fills: Cell::new(0), later: RefCell::default(), cards: RefCell::default(), recent_cards: RefCell::default(), recent_order: RefCell::default(), busy_asked: Cell::new(false), busy_turn: Cell::new(0), page: Cell::new(Page::Installed), origin: Cell::new(Origin::All), leftovers: RefCell::default(), leftover_banner: leftover_banner.clone(), closed: RefCell::default(), closed_banner: closed_banner.clone(), read_only_banner: read_only_banner.clone(), online_warnings: RefCell::default(), failures_seen: Cell::new(crate::store::now()), opened: crate::store::now(), steam_shown: RefCell::default(), steam_log: Cell::new((0, 0)), offer_leftover: RefCell::default(), pages: RefCell::default(), pad_return: RefCell::default(), pad_closing: Cell::new(false), pad_pending: Cell::new(None), origins: RefCell::default(), sort: Cell::new(Sort::load()), facts: RefCell::default(), values: RefCell::default(), recent: recent.clone(), recent_box: recent_box.clone(), recent_shown: RefCell::default(), measuring: Cell::new(false), show: Cell::new(Show::load()), running: RefCell::default(), run_widgets: RefCell::default(), looking_for_running: Cell::new(false), scanning: Cell::new(false), scan_again: Cell::new(false), refreshing_stores: Cell::new(false), free_button: free_button.clone(), installing: RefCell::default(), bars: RefCell::default(), just_installed: RefCell::default(), downloading: RefCell::default(), looking_for_downloads: Cell::new(false), asked_apparmor: Cell::new(false), steam_watch: RefCell::default(), steam_installed: RefCell::default(), steam_looking: Cell::new(false), scans: Cell::new(0), uninstalled: RefCell::default(), deleting: RefCell::default(), saves_offered: RefCell::default(), open_page: RefCell::default(), page_buttons: RefCell::default(), download_rows: RefCell::default(), busy, busy_label, busy_spinner });
 
     let mut group: Option<gtk::ToggleButton> = None;
     for (page, name, label, tip) in Page::ALL {
@@ -860,6 +864,11 @@ fn build(app: &adw::Application) {
     accounts_button.connect_clicked(move |_| {
         m.popdown();
         u.accounts();
+    });
+    let (u, m) = (ui.clone(), main_menu.clone());
+    saves_button.connect_clicked(move |_| {
+        m.popdown();
+        u.saved_games(None);
     });
     let u = ui.clone();
     free_button.connect_clicked(move |_| u.free_games());
@@ -1149,6 +1158,10 @@ fn snapshot_for_checking(ui: &Rc<Ui>) {
         }
         if std::env::var_os("LOBBY_SNAPSHOT_SHORTCUTS").is_some() {
             u.windows_shortcuts();
+        }
+        // LOBBY_SNAPSHOT_SAVES=<id or 1>: Saved games, with that game's backups open.
+        if let Ok(id) = std::env::var("LOBBY_SNAPSHOT_SAVES") {
+            u.saved_games(Some(id));
         }
         if std::env::var_os("LOBBY_SNAPSHOT_SETUPS").is_some() {
             u.windows_setups();
@@ -1636,7 +1649,7 @@ impl Ui {
     /// home of its own (run/leaving-test.sh): it really deletes.
     async fn do_for_checking(self: &Rc<Self>, script: &str) {
         let steps: Vec<(u64, &str, &str)> = script.split(';').filter_map(|s| { let mut w = s.split_whitespace(); Some((w.next()?.parse().ok()?, w.next()?, w.next()?)) }).collect();
-        let mut ids: Vec<&str> = steps.iter().map(|(_, _, id)| *id).collect();
+        let mut ids: Vec<&str> = steps.iter().filter(|(_, what, _)| !matches!(*what, "press" | "look")).map(|(_, _, id)| *id).collect();
         ids.sort();
         ids.dedup();
         let end = steps.iter().map(|(t, ..)| *t).max().unwrap_or(0) + 8000;
@@ -1654,6 +1667,31 @@ impl Ui {
                     "favourite" => self.mark(id, |g| g.favourite = !g.favourite),
                     "page" => page = self.details(id),
                     "close" => { if let Some(p) = page.take() { p.force_close(); } }
+                    "saves" => self.saved_games(Some(id.to_string())),
+                    "look" => self.rescan(),
+                    // The button with that label or tooltip ("_" for a space), wherever it is.
+                    "press" => {
+                        let words = id.replace('_', " ");
+                        fn find(w: &gtk::Widget, words: &str) -> Option<gtk::Button> {
+                            if let Some(b) = w.downcast_ref::<gtk::Button>().filter(|b| b.is_mapped() && b.is_sensitive()) {
+                                if b.label().is_some_and(|l| l == words) || b.tooltip_text().is_some_and(|t| t == words) {
+                                    return Some(b.clone());
+                                }
+                            }
+                            let mut child = w.last_child();
+                            while let Some(c) = child {
+                                if let Some(b) = find(&c, words) {
+                                    return Some(b);
+                                }
+                                child = c.prev_sibling();
+                            }
+                            None
+                        }
+                        match find(self.window.upcast_ref(), &words) {
+                            Some(b) => b.emit_clicked(),
+                            None => eprintln!("do: no button \"{words}\""),
+                        }
+                    }
                     _ => eprintln!("do: what's {what}?"),
                 }
                 next += 1;
@@ -1680,6 +1718,10 @@ impl Ui {
                 }
                 look(p.upcast_ref(), &mut buttons);
                 now += &format!("page: {}  ", buttons.join(" "));
+            }
+            let copies = crate::backups::all();
+            if !copies.is_empty() {
+                now += &format!("save copies: {}  ", copies.iter().map(|(id, l)| format!("{id} {}", l.len())).collect::<Vec<_>>().join(", "));
             }
             now += &format!("downloads to clean up: {}", self.leftovers.borrow().len());
             if now != before {
@@ -1810,8 +1852,11 @@ impl Ui {
                 for id in newly {
                     u.played(&id, None);
                 }
-                u.running.replace(found);
+                let stopped = u.running.replace(found).iter().any(|id| !u.running.borrow().contains(id));
                 u.show_running();
+                if stopped {
+                    u.offer_saves().await;
+                }
             }
             // Starts that ended without showing anything since the last look (`lobby sandbox`
             // and `starts::judge_steam` write them down). One that's only a guess is on its page
@@ -2313,7 +2358,8 @@ impl Ui {
             u.online_warnings.replace(warnings);
             // Saves that changed outside Lobby (Steam's own games): backed up, off this thread.
             let saved = u.lib.borrow().games.clone();
-            gio::spawn_blocking(move || crate::log::timed("save backups", || crate::backups::catch_up(&saved)));
+            gio::spawn_blocking(move || crate::log::timed("save backups", || crate::backups::catch_up(&saved))).await.ok();
+            u.offer_saves().await;
             u.show_leftover_banner();
             let Some(id) = u.offer_leftover.take() else { return };
             let mine: Vec<_> = u.leftovers.borrow().iter().filter(|l| l.id == id && !u.is_deleting(l)).cloned().collect();
@@ -2613,7 +2659,8 @@ impl Ui {
                     u.deleting.borrow_mut().retain(|_, since| since.is_none_or(|s| s >= scan));
                     if let Err(e) = u.change_lib(|lib| crate::log::timed("scan: matching the saved library", || {
                         lib.update(games);
-                        lib.forget_missing(&closed);
+                        let saved = crate::backups::ids();
+                        lib.forget_missing(&closed, &saved);
                         for id in u.uninstalled.borrow().keys() {
                             if let Some(g) = lib.get_mut(id) {
                                 g.gone = true;
@@ -3203,7 +3250,10 @@ impl Ui {
         let (u, group, g) = (self.clone(), group.clone(), game.clone());
         let (g_id, g_game) = (game.id.clone(), game.clone());
         glib::spawn_future_local(async move {
-            let found = gio::spawn_blocking(move || crate::save_folders::find(&g)).await.unwrap_or_default();
+            let (found, offer) = gio::spawn_blocking(move || (crate::save_folders::find(&g), crate::backups::offer(&g))).await.unwrap_or_default();
+            if let Some(offer) = offer {
+                u.saves_offer_row(&g_game, offer, &group);
+            }
             for f in found {
                 let title = match f.what {
                     "Saves" => "Save folder".to_string(),
@@ -3255,7 +3305,7 @@ impl Ui {
                     let (u, game, popover) = (u.clone(), game.clone(), popover.clone());
                     item.connect_activated(move |_| {
                         popover.popdown();
-                        u.confirm_restore(&game, b.clone());
+                        u.confirm_restore(&game, b.clone(), || ());
                     });
                     rows.append(&item);
                 }
@@ -3281,25 +3331,29 @@ impl Ui {
         });
     }
 
-    fn confirm_restore(self: &Rc<Self>, game: &Game, backup: crate::backups::Backup) {
+    fn confirm_restore(self: &Rc<Self>, game: &Game, backup: crate::backups::Backup, done: impl Fn() + 'static) {
         let dialog = adw::AlertDialog::new(
             Some(&format!("Put back the saves from {}?", crate::backups::time_text(backup.when))),
-            Some(&format!("{} files go back where they were, replacing the copies there now. The saves there now are backed up first, so this can be undone the same way.", backup.files)),
+            Some(&format!("{} file{} go{} where {} looks for them now, replacing the copies there. The saves there now are backed up first, so this can be undone the same way.", backup.files, if backup.files == 1 { "" } else { "s" }, if backup.files == 1 { "es" } else { "" }, game.name)),
         );
         dialog.add_response("cancel", "Cancel");
         dialog.add_response("restore", "Put back");
         dialog.set_response_appearance("restore", adw::ResponseAppearance::Suggested);
         dialog.set_close_response("cancel");
-        let (u, game) = (self.clone(), game.clone());
+        let (u, game, done) = (self.clone(), game.clone(), Rc::new(done));
         dialog.connect_response(None, move |_, response| {
             if response != "restore" {
                 return;
             }
-            let (u, g, b) = (u.clone(), game.clone(), backup.clone());
+            // As it is now: moved, or its Windows setup made, since.
+            let (u, g, b, done) = (u.clone(), u.game(&game.id).unwrap_or_else(|| game.clone()), backup.clone(), done.clone());
             glib::spawn_future_local(async move {
                 let name = g.name.clone();
                 match gio::spawn_blocking(move || crate::backups::restore(&g, &b)).await.unwrap_or_else(|_| Err("It stopped with an error.".into())) {
-                    Ok(n) => u.toast(&format!("Put back {n} files of {name}'s saves.")),
+                    Ok(n) => {
+                        done();
+                        u.toast(&format!("Put back {n} file{} of {name}'s saves.", if n == 1 { "" } else { "s" }));
+                    }
                     Err(e) => u.alert(&format!("{name}'s saves weren't put back"), &e),
                 }
             });
@@ -4320,9 +4374,10 @@ impl Ui {
         let steam = crate::sources::Home::find().and_then(|h| crate::sources::steam_owned::account(&h));
         let row = adw::ActionRow::builder().title("Steam").build();
         match steam {
-            Some((name, count)) => {
-                let who = if name.is_empty() { String::new() } else { format!(" as {name}") };
-                row.set_subtitle(&format!("Signed in to the Steam app{who} · {count} games owned"));
+            Some(account) => {
+                let who = if account.name.is_empty() { String::new() } else { format!(" as {}", account.name) };
+                let old = if account.kept > 0 { ". Steam changed its files, so Lobby shows games it saw there before; newly bought ones may be missing until Lobby is updated" } else { "" };
+                row.set_subtitle(&format!("Signed in to the Steam app{who} · {} games owned{old}", account.games));
             }
             None => {
                 row.set_subtitle("Sign in to the Steam app to see your Steam games here");

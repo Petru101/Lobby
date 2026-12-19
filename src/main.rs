@@ -107,6 +107,7 @@ const USAGE: &str = "usage: lobby                   open the window
        lobby proton <game> [<name> | default] [--anyway]  the Proton it starts with; pick another
                                of Steam's (default: the one it was set up with)
        lobby backups           back up every game's saves that changed since their last backup
+       lobby saved-games       every game with save backups, installed or not
        lobby backups <game> [now | restore [<n>]]  its save backups (newest is 1); back up now;
                                put one back (the saves there now are backed up first)";
 
@@ -207,6 +208,7 @@ fn main() -> ExitCode {
         }
         (Some("uninstall"), words) if !words.is_empty() => uninstall_game(&words.join(" "), args.iter().any(|a| a == "--keep-prefix")),
         (Some("backups"), []) => back_up_changed(),
+        (Some("saved-games"), []) => saved_games(),
         (Some("backups"), [game, what @ ..]) if what.len() <= 2 => save_backups(game, what),
         (Some("saves"), [game, way @ ..]) if way.len() <= 1 => sync_saves(game, way.first().copied().unwrap_or("down")),
         // The question `lobby run` asks when saves changed both here and in the cloud (to see it).
@@ -747,7 +749,7 @@ fn scan() -> Result<Library, String> {
     let games = find_games()?;
     let mut lib = Library::load().unwrap_or_default();
     log::timed("scan: matching the saved library", || lib.update(games));
-    lib.forget_missing(&drives::closed_names());
+    lib.forget_missing(&drives::closed_names(), &backups::ids());
     lib.save()?;
     playtime::take_in(&lib.games);
     // Lutris's, Faugus's and Steam shortcuts' games become Lobby's own: looked at again so they
@@ -1225,6 +1227,23 @@ fn back_up_changed() -> Result<(), String> {
     let lib = Library::load().map_or_else(scan, Ok)?;
     let taken = backups::catch_up(&lib.games);
     println!("{}", if taken.is_empty() { "No game's saves changed since their last backup.".to_string() } else { format!("Backed up the saves of {}.", taken.join(", ")) });
+    Ok(())
+}
+
+/// Every game with save backups: those not installed first, as Saved games shows them.
+fn saved_games() -> Result<(), String> {
+    let lib = Library::load().map_or_else(scan, Ok)?;
+    let (here, gone): (Vec<_>, Vec<_>) = backups::all().into_iter().partition(|(id, _)| lib.games.iter().any(|g| &g.id == id && backups::installed(g)));
+    for (title, list) in [("Not installed", gone), ("Installed", here)] {
+        println!("{title}: {}", list.len());
+        for (id, l) in list {
+            let game = lib.games.iter().find(|g| g.id == id);
+            println!("  {} ({id}): {} kept, {}, the newest from {}", game.map_or_else(|| backups::name_of(&id, &l), |g| g.name.clone()), l.len(), windows_saves::size_text(l.iter().map(|b| b.bytes).sum()), backups::time_text(l[0].when));
+            if let Some((b, why)) = game.and_then(backups::offer) {
+                println!("    was removed and is back: {}", why.unwrap_or_else(|| format!("its saves from {} can be put back (lobby backups {id} restore {})", backups::time_text(b.when), l.iter().position(|o| o.dir == b.dir).map_or(1, |i| i + 1))));
+            }
+        }
+    }
     Ok(())
 }
 

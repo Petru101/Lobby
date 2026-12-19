@@ -9,8 +9,9 @@
 //!   the end since format 29), or since December 2026 the same split over 256 files in
 //!   appcache/appinfo (format 30). Only type "game": not DLC, tools, demos, soundtracks.
 //!
-//! Steam changes these without notice: when nothing can be read, the list as last read is used
-//! (`saved`), as an empty one took every Steam game not installed out of the library.
+//! Steam changes these without notice, and games it took with them left the library. So the list
+//! is kept in Lobby's own folder, and games that can't be read any more stay as they were last
+//! read (`settle`), as long as the account's folder is there.
 
 use super::steam::{library_art, played, roots};
 use super::Home;
@@ -36,11 +37,29 @@ struct Owned {
 /// The games last read, and whose they are: (accounts, games).
 type Saved = (Vec<u32>, Vec<Owned>);
 
+/// What the accounts of one Steam folder own.
+#[derive(Default)]
+struct List {
+    accounts: Vec<u32>,
+    games: Vec<Owned>,
+    /// How many of them couldn't be read now: as last read.
+    kept: usize,
+}
+
+/// The Steam app's account, for Accounts.
+pub struct Account {
+    /// Its profile name.
+    pub name: String,
+    pub games: usize,
+    /// How many of them Steam's files no longer show in a way Lobby can read.
+    pub kept: usize,
+}
+
 pub fn games(home: &Home) -> Vec<Entry> {
     let mut entries: Vec<Entry> = Vec::new();
     for root in roots(home) {
         let played = played(&root);
-        for g in owned(&root) {
+        for g in owned(&root).games {
             if entries.iter().any(|e| e.keys.contains(&Key::SteamApp(g.appid))) {
                 continue;
             }
@@ -57,28 +76,53 @@ pub fn games(home: &Home) -> Vec<Entry> {
     entries
 }
 
-/// What the accounts of one Steam folder own, or what they did when it could last be read.
-fn owned(root: &Path) -> Vec<Owned> {
-    let accounts = accounts(root);
-    if accounts.is_empty() {
-        return Vec::new();
-    }
-    let file = crate::stores::cache_dir().join(format!("owned-steam-{}.json", &crate::sha256_hex(root.as_os_str().as_encoded_bytes())[..8]));
-    let before: Option<Saved> = fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok());
-    let now = (accounts.clone(), read(root, &accounts));
-    if now.1.is_empty() {
-        let saved = before.filter(|(whose, _)| *whose == accounts).map(|(_, games)| games).unwrap_or_default();
-        crate::log::line(&format!("Steam account's games: none could be read from Steam's files, {} as last read", saved.len()));
-        return saved;
-    }
-    if before.as_ref() != Some(&now) {
-        let _ = fs::create_dir_all(crate::stores::cache_dir());
-        let _ = serde_json::to_string(&now).map(|t| fs::write(&file, t));
-    }
-    now.1
+fn saved_file(root: &Path) -> std::path::PathBuf {
+    crate::store::dir().join(format!("steam-owned-{}.json", &crate::sha256_hex(root.as_os_str().as_encoded_bytes())[..8]))
 }
 
-fn read(root: &Path, accounts: &[u32]) -> Vec<Owned> {
+/// What the accounts of one Steam folder own: read now, and what can't be as it was last read.
+fn owned(root: &Path) -> List {
+    let file = saved_file(root);
+    let before: Option<Saved> = fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok());
+    let accounts = accounts(root);
+    if accounts.is_empty() {
+        // No license list where Steam keeps it, for an account that's still here: moved by an
+        // update.
+        let Some((accounts, games)) = before.filter(|(whose, _)| whose.iter().any(|a| root.join(format!("userdata/{a}")).is_dir())) else { return List::default() };
+        crate::log::line(&format!("Steam account's games: no licenses found in Steam's files, {} games as last read", games.len()));
+        return List { accounts, kept: games.len(), games };
+    }
+    let (read, licensed) = read(root, &accounts);
+    let (games, kept) = settle(before.as_ref().filter(|(whose, _)| *whose == accounts).map_or(&[], |(_, games)| games), read, &licensed);
+    if kept > 0 {
+        crate::log::line(&format!("Steam account's games: {kept} of {} couldn't be read from Steam's files, kept as last read", games.len()));
+    }
+    let now = (accounts, games);
+    if !now.1.is_empty() && before.as_ref() != Some(&now) {
+        let new = file.with_extension("new");
+        let _ = fs::create_dir_all(crate::store::dir());
+        let _ = serde_json::to_string(&now).map(|t| fs::write(&new, t).and_then(|()| fs::rename(&new, &file)));
+    }
+    List { accounts: now.0, games: now.1, kept }
+}
+
+/// The games read now, with those read before that are gone for no reason but that Steam's files
+/// can't be read: nothing could be, the account still has the license (only the app's name is
+/// missing), or many went at once. A few without a license: refunded, or a free weekend over.
+/// Also how many were kept.
+fn settle(before: &[Owned], mut now: Vec<Owned>, licensed: &BTreeSet<u32>) -> (Vec<Owned>, usize) {
+    let read: BTreeSet<u32> = now.iter().map(|g| g.appid).collect();
+    let (held, rest): (Vec<&Owned>, Vec<&Owned>) = before.iter().filter(|g| !read.contains(&g.appid)).partition(|g| licensed.contains(&g.appid));
+    let unreadable = read.is_empty() || rest.len() > (before.len() / 10).max(5);
+    let kept: Vec<Owned> = held.into_iter().chain(rest.into_iter().filter(|_| unreadable)).cloned().collect();
+    let count = kept.len();
+    now.extend(kept);
+    now.sort_by_key(|g| g.appid);
+    (now, count)
+}
+
+/// The games that can be read, and every app the accounts have a license for.
+fn read(root: &Path, accounts: &[u32]) -> (Vec<Owned>, BTreeSet<u32>) {
     let packages: BTreeMap<u32, u64> = accounts.iter().flat_map(|a| licenses(root, *a)).collect();
     let pairs = package_apps(&fs::read(root.join("appcache/packageinfo.vdf")).unwrap_or_default(), &packages.keys().copied().collect());
     // In several packages: since the first of them.
@@ -96,14 +140,14 @@ fn read(root: &Path, accounts: &[u32]) -> Vec<Owned> {
     if found.is_empty() {
         found = app_games(&fs::read(root.join("appcache/appinfo.vdf")).unwrap_or_default(), &wanted);
     }
-    found.into_iter().map(|(appid, name, online_only)| Owned { appid, name, online_only, since: apps.get(&appid).copied().flatten() }).collect()
+    (found.into_iter().map(|(appid, name, online_only)| Owned { appid, name, online_only, since: apps.get(&appid).copied().flatten() }).collect(), wanted)
 }
 
-/// The Steam app's account whose games these are (its profile name), and how many games it
-/// owns, for Accounts. None when no account's licenses are on this computer.
-pub fn account(home: &Home) -> Option<(String, usize)> {
-    let root = roots(home).into_iter().find(|r| !accounts(r).is_empty())?;
-    let account = *accounts(&root).first()?;
+/// The Steam app's account whose games these are, for Accounts. None when no account's licenses
+/// are, or were, on this computer.
+pub fn account(home: &Home) -> Option<Account> {
+    let (root, list) = roots(home).into_iter().map(|r| { let list = owned(&r); (r, list) }).find(|(_, l)| !l.accounts.is_empty())?;
+    let account = *list.accounts.first()?;
     let text = fs::read_to_string(root.join("config/loginusers.vdf")).unwrap_or_default();
     let name = vdf::parse(&text)
         .ok()
@@ -112,7 +156,7 @@ pub fn account(home: &Home) -> Option<(String, usize)> {
             _ => None,
         })
         .unwrap_or_default();
-    Some((name, games(home).len()))
+    Some(Account { name, games: games(home).len(), kept: list.kept })
 }
 
 /// The account signed in last (loginusers.vdf: MostRecent, else the newest timestamp), when it
@@ -464,6 +508,23 @@ fn split_app_games(b: &[u8], wanted: &BTreeSet<u32>) -> Option<Vec<(u32, String,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn games_steam_stops_showing_stay() {
+        let game = |appid| Owned { appid, name: format!("Game {appid}"), online_only: false, since: None };
+        let before: Vec<Owned> = (1..=100).map(game).collect();
+        let ids = |(games, kept): (Vec<Owned>, usize)| (games.len(), kept);
+        let none = BTreeSet::new();
+        // Nothing can be read, then half; a small library too.
+        assert_eq!(ids(settle(&before, vec![], &none)), (100, 100));
+        assert_eq!(ids(settle(&before, (1..=50).map(game).collect(), &none)), (100, 50));
+        assert_eq!(ids(settle(&before[..3], vec![], &none)), (3, 3));
+        // One refunded goes; one whose license is still there stays; a new one comes.
+        assert_eq!(ids(settle(&before, (2..=100).map(game).collect(), &none)), (99, 0));
+        assert_eq!(ids(settle(&before, (2..=100).map(game).collect(), &BTreeSet::from([1]))), (100, 1));
+        assert_eq!(ids(settle(&before, (1..=101).map(game).collect(), &none)), (101, 0));
+        assert_eq!(ids(settle(&[], (1..=3).map(game).collect(), &none)), (3, 0));
+    }
 
     #[test]
     fn licenses_unscrambled() {

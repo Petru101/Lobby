@@ -4,10 +4,14 @@
 //! each scan for saves that changed outside Lobby (`catch_up`: Steam's own games), before
 //! Uninstall deletes anything, before a restore, and when asked (Back up now on the game's page,
 //! `lobby backups <game> now`). One with the same files as the newest isn't taken again; the
-//! newest `KEEP` are kept. Restoring copies a backup's files back where they came from (newer
-//! files the backup lacks stay, as Ludusavi does).
+//! newest `KEEP` are kept. Restoring copies a backup's files to where the game looks for them now
+//! (`place`: it may have been installed again somewhere else since); newer files the backup
+//! lacks stay, as Ludusavi does.
+//!
+//! A game that went keeps its backups ("Saved games" in the main menu: `all`). The newest one
+//! then is noted (`note_removed`), and offered once the game is back (`offer`).
 
-use crate::library::Game;
+use crate::library::{Game, Kind};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,6 +24,10 @@ const LIMIT: u64 = 1 << 30;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Backup {
     pub when: u64,
+    /// The game's name then (empty in backups made before this was kept, until `note_removed`
+    /// fills it in).
+    #[serde(default)]
+    pub name: String,
     /// Why it was taken ("after playing", "before uninstalling" ...).
     pub why: String,
     pub folders: Vec<Saved>,
@@ -36,6 +44,9 @@ pub struct Backup {
 pub struct Saved {
     pub from: PathBuf,
     pub copy: String,
+    /// The game's own folder then, when its saves were in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_folder: Option<PathBuf>,
 }
 
 pub fn dir(game_id: &str) -> PathBuf {
@@ -152,7 +163,7 @@ pub fn take(game: &Game, why: &str) -> Result<Option<Backup>, String> {
             for (path, ..) in list {
                 copy(&folder.join(path), &copy_dir.join(path)).map_err(|e| format!("couldn't copy {}: {e}", folder.join(path).display()))?;
             }
-            saved.push(Saved { from: folder.clone(), copy: i.to_string() });
+            saved.push(Saved { from: folder.clone(), copy: i.to_string(), game_folder: game_folder_of(game, folder) });
         }
         Ok(saved)
     })();
@@ -163,30 +174,202 @@ pub fn take(game: &Game, why: &str) -> Result<Option<Backup>, String> {
             return Err(e);
         }
     };
-    let backup = Backup { when, why: why.to_string(), folders: saved, files: count, bytes, fingerprint, dir: base.join(&name) };
+    let backup = Backup { when, name: game.name.clone(), why: why.to_string(), folders: saved, files: count, bytes, fingerprint, dir: base.join(&name) };
     fs::write(taking.join("backup.json"), serde_json::to_string_pretty(&backup).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     fs::rename(&taking, &backup.dir).map_err(|e| e.to_string())?;
     crate::log::line(&format!("saves backed up: {} ({why}, {count} files)", game.name));
-    for b in list(&game.id).into_iter().skip(KEEP) {
+    let offered = removed_with(&game.id);
+    for b in list(&game.id).into_iter().skip(KEEP).filter(|b| b.dir.file_name() != offered.as_deref()) {
         let _ = fs::remove_dir_all(&b.dir);
     }
     Ok(Some(backup))
 }
 
-/// Puts a backup's files back where they came from, after backing up the saves there now.
-/// Returns how many files it put back.
+/// Puts a backup's files back where the game looks for them now, after backing up the saves
+/// there. Returns how many files it put back.
 pub fn restore(game: &Game, backup: &Backup) -> Result<usize, String> {
+    // All of them found before anything is written.
+    let places = backup.folders.iter().map(|f| place(game, f)).collect::<Result<Vec<_>, _>>()?;
     take(game, "before restoring an older backup").map_err(|e| format!("The saves there now couldn't be backed up first ({e}), so nothing was restored."))?;
     let mut count = 0;
-    for f in &backup.folders {
+    for (f, to) in backup.folders.iter().zip(&places) {
         let from = backup.dir.join(&f.copy);
         for (path, ..) in files(&from) {
-            copy(&from.join(&path), &f.from.join(&path)).map_err(|e| format!("couldn't put back {}: {e}", f.from.join(&path).display()))?;
+            copy(&from.join(&path), &to.join(&path)).map_err(|e| format!("couldn't put back {}: {e}", to.join(&path).display()))?;
             count += 1;
         }
     }
-    crate::log::line(&format!("saves restored: {} ({count} files from {})", game.name, backup.dir.display()));
+    dont_offer(&game.id);
+    crate::log::line(&format!("saves restored: {} ({count} files from {} to {})", game.name, backup.dir.display(), places.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")));
     Ok(count)
+}
+
+/// Whether the game is here to have saves put back.
+pub fn installed(game: &Game) -> bool {
+    game.kind == Kind::Game && !game.gone && !game.missing
+}
+
+/// The game's own folder, when this save folder is in it (and not in a Windows setup there).
+fn game_folder_of(game: &Game, saves: &Path) -> Option<PathBuf> {
+    game.entries.iter().filter(|e| e.kind == Kind::Game).filter_map(|e| e.folder.as_deref()).filter(|f| saves.strip_prefix(f).is_ok_and(|rest| !has_drive_c(rest))).max_by_key(|f| f.components().count()).map(Path::to_path_buf)
+}
+
+fn has_drive_c(p: &Path) -> bool {
+    p.components().any(|c| c.as_os_str() == "drive_c")
+}
+
+/// Where a backed-up folder belongs now. The game may have been installed again, or moved:
+/// its Windows setup, its own folder or its home can be elsewhere than when it was backed up.
+fn place(game: &Game, saved: &Saved) -> Result<PathBuf, String> {
+    if !installed(game) {
+        return Err(format!("{} isn't installed, so there's nowhere to put its saves. They stay in Saved games.", game.name));
+    }
+    let folders: Vec<&Path> = game.entries.iter().filter(|e| e.kind == Kind::Game).filter_map(|e| e.folder.as_deref()).collect();
+    let prefix = crate::windows_saves::prefix(game).filter(|p| p.join("drive_c").is_dir());
+    let home = crate::sources::Home::find().map(|h| h.home).unwrap_or_default();
+    let isolated = crate::store::data_home().join("lobby/sandboxes").join(&game.id);
+    let homes = (home.as_path(), isolated.as_path(), crate::sandbox::level(game) == crate::sandbox::Level::Isolated);
+    place_in(saved, &folders, game.folder(), prefix.as_deref(), homes).ok_or_else(|| {
+        if prefix.is_none() && has_drive_c(&saved.from) {
+            format!("{} hasn't been started since it was installed, so it has no place for its saves yet. Start it once, close it, and put them back then.", game.name)
+        } else {
+            format!("Lobby doesn't know where {} is installed, so it can't tell where its saves go.", game.name)
+        }
+    })
+}
+
+/// `place`, with what it needs to know given: the game's folders now and the main one, its
+/// Windows setup, and the user's home, the game's own, and whether it uses that one.
+fn place_in(saved: &Saved, folders: &[&Path], folder: Option<&Path>, prefix: Option<&Path>, (home, own, isolated): (&Path, &Path, bool)) -> Option<PathBuf> {
+    let from = &saved.from;
+    if let Some(rest) = saved.game_folder.as_ref().and_then(|f| from.strip_prefix(f).ok()) {
+        if folders.iter().any(|f| from.starts_with(f)) {
+            return Some(from.clone());
+        }
+        return folder.map(|f| f.join(rest));
+    }
+    if has_drive_c(from) {
+        let prefix = prefix?;
+        let parts: Vec<_> = from.components().skip_while(|c| c.as_os_str() != "drive_c").skip(1).collect();
+        let user = |i: usize| parts.get(i).map(|c| c.as_os_str().to_string_lossy().to_lowercase()).unwrap_or_default();
+        return Some(if user(0) == "users" && parts.len() > 1 && user(1) != "public" {
+            crate::windows_saves::prefix_user(prefix).join(parts[2..].iter().collect::<PathBuf>())
+        } else {
+            prefix.join("drive_c").join(parts.iter().collect::<PathBuf>())
+        });
+    }
+    // /home is a link to /var/home on Fedora's atomic desktops: either can be written.
+    let plain = |p: &Path| p.strip_prefix("/var/home").map_or_else(|_| p.to_path_buf(), |r| Path::new("/home").join(r));
+    let (from, home, own) = (&plain(from), &plain(home), &plain(own));
+    // A Linux game's: in the user's home, or in the game's own when it's Isolated.
+    if let Ok(rest) = from.strip_prefix(own) {
+        return Some(if isolated { from.clone() } else { home.join(rest) });
+    }
+    if let Some(rest) = from.strip_prefix(home).ok().filter(|r| isolated && !r.components().any(|c| c.as_os_str() == "userdata")) {
+        return Some(own.join(rest));
+    }
+    Some(from.clone())
+}
+
+/// Every game with backups, by its id, newest backup first in each.
+pub fn all() -> Vec<(String, Vec<Backup>)> {
+    let mut out: Vec<(String, Vec<Backup>)> = ids().into_iter().map(|id| (id.clone(), list(&id))).filter(|(_, l)| !l.is_empty()).collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// The games with anything in the backups' folder (quick: opens no backup).
+pub fn ids() -> std::collections::HashSet<String> {
+    fs::read_dir(crate::store::dir().join("save-backups")).into_iter().flatten().flatten().filter(|d| d.path().is_dir()).map(|d| d.file_name().to_string_lossy().into_owned()).collect()
+}
+
+/// The name to show for backups whose game Lobby no longer knows: the one kept with them, else
+/// made from its id ("book-nook": "Book Nook").
+pub fn name_of(id: &str, list: &[Backup]) -> String {
+    if let Some(b) = list.iter().find(|b| !b.name.is_empty()) {
+        return b.name.clone();
+    }
+    id.split('-').map(|w| w.chars().take(1).flat_map(char::to_uppercase).chain(w.chars().skip(1)).collect::<String>()).collect::<Vec<_>>().join(" ")
+}
+
+/// Puts a backup in the Trash.
+pub fn delete(backup: &Backup) -> Result<(), String> {
+    use gtk::prelude::*;
+    gtk::gio::File::for_path(&backup.dir).trash(gtk::gio::Cancellable::NONE).map_err(|e| format!("{}: {e}", backup.dir.display()))?;
+    if let Some(game) = backup.dir.parent() {
+        if removed_with(&game.file_name().unwrap_or_default().to_string_lossy()).as_deref() == backup.dir.file_name() {
+            let _ = fs::remove_file(game.join(REMOVED));
+        }
+        // Only when nothing else is in it.
+        let _ = fs::remove_dir(game);
+    }
+    Ok(())
+}
+
+/// In a game's backups' folder while it isn't installed, and until its saves are put back or
+/// the offer is turned down: the name of the newest backup when it went.
+const REMOVED: &str = "removed";
+
+fn removed_with(id: &str) -> Option<std::ffi::OsString> {
+    fs::read_to_string(dir(id).join(REMOVED)).ok().map(|t| t.trim().into())
+}
+
+pub fn dont_offer(id: &str) {
+    let _ = fs::remove_file(dir(id).join(REMOVED));
+}
+
+/// Run after each scan: notes the newest backup of every game that isn't installed, and fills in
+/// what backups made earlier don't say (the game's name, and its folder when they were in it).
+pub fn note_removed(games: &[Game]) {
+    for (id, list) in all() {
+        let game = games.iter().find(|g| g.id == id);
+        if let Some(game) = game {
+            for b in list.iter().filter(|b| b.name.is_empty()) {
+                let mut b = b.clone();
+                b.name = game.name.clone();
+                for f in &mut b.folders {
+                    f.game_folder = game_folder_of(game, &f.from);
+                }
+                let (new, file) = (b.dir.join("backup.json.new"), b.dir.join("backup.json"));
+                if let Ok(text) = serde_json::to_string_pretty(&b) {
+                    let _ = fs::write(&new, text).and_then(|()| fs::rename(&new, &file));
+                }
+            }
+        }
+        if !game.is_some_and(installed) {
+            if let Some(newest) = list[0].dir.file_name().filter(|n| removed_with(&id).as_deref() != Some(n)) {
+                let _ = fs::write(dir(&id).join(REMOVED), newest.to_string_lossy().as_bytes());
+            }
+        }
+    }
+}
+
+/// The saves a game had before it went, now that it's installed again: the backup, and why it
+/// can't be put back yet if it can't. None when its saves are there after all (its drive was
+/// only unplugged, or the store's cloud brought them back).
+pub fn offer(game: &Game) -> Option<(Backup, Option<String>)> {
+    if !installed(game) {
+        return None;
+    }
+    let name = removed_with(&game.id)?;
+    let Some(backup) = list(&game.id).into_iter().find(|b| b.dir.file_name() == Some(&name)) else {
+        dont_offer(&game.id);
+        return None;
+    };
+    let places: Vec<_> = backup.folders.iter().map(|f| place(game, f)).collect();
+    if let Some(Err(e)) = places.iter().find(|p| p.is_err()) {
+        return Some((backup.clone(), Some(e.clone())));
+    }
+    let there = backup.folders.iter().zip(places.into_iter().flatten()).any(|(f, place)| {
+        files(&backup.dir.join(&f.copy)).into_iter().any(|(path, size, time)| {
+            fs::metadata(place.join(path)).is_ok_and(|m| m.len() == size && m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).is_some_and(|d| d.as_secs() == time))
+        })
+    });
+    if there {
+        dont_offer(&game.id);
+        return None;
+    }
+    Some((backup, None))
 }
 
 /// When a backup was taken, as a person reads it ("27 Oct 2026, 14:05").
@@ -210,9 +393,10 @@ const SETTLED: u64 = 120;
 /// `after_playing`, and Particle Fleet had 843 hours and no backup. Run after each scan. A game
 /// saved in the last two minutes waits for the next one. Returns the names backed up.
 pub fn catch_up(games: &[Game]) -> Vec<String> {
+    note_removed(games);
     let now = crate::store::now();
     let mut taken = Vec::new();
-    for game in games.iter().filter(|g| !g.gone && g.kind == crate::library::Kind::Game) {
+    for game in games.iter().filter(|g| !g.gone && g.kind == Kind::Game) {
         let newest = folders(game).iter().flat_map(|f| files(f)).map(|(_, _, time)| time).max();
         if newest.is_none_or(|t| t + SETTLED > now) {
             continue;
@@ -229,6 +413,33 @@ pub fn catch_up(games: &[Game]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn puts_saves_where_the_game_is_now() {
+        let saved = |from: &str, folder: Option<&str>| Saved { from: from.into(), copy: "0".into(), game_folder: folder.map(Into::into) };
+        let homes = |isolated| (Path::new("/home/me"), Path::new("/home/me/.local/share/lobby/sandboxes/game"), isolated);
+        let new = Path::new("/b/New");
+        let at = |s: &Saved, prefix: Option<&str>, isolated| place_in(s, &[new], Some(new), prefix.map(Path::new), homes(isolated)).map(|p| p.display().to_string());
+        // In its Windows setup, which is elsewhere now, or not made yet.
+        let s = saved("/a/.Old (Windows setup)/drive_c/users/steamuser/AppData/Local/game/save", None);
+        assert_eq!(at(&s, Some("/b/pfx"), false).unwrap(), "/b/pfx/drive_c/users/steamuser/AppData/Local/game/save");
+        assert_eq!(at(&s, None, false), None);
+        let s = saved("/a/pfx/drive_c/users/Public/Documents/game", None);
+        assert_eq!(at(&s, Some("/b/pfx"), false).unwrap(), "/b/pfx/drive_c/users/Public/Documents/game");
+        // In its own folder, also one inside a Windows setup.
+        assert_eq!(at(&saved("/a/Old/save", Some("/a/Old")), None, false).unwrap(), "/b/New/save");
+        assert_eq!(at(&saved("/a/pfx/drive_c/Games/Old/save", Some("/a/pfx/drive_c/Games/Old")), Some("/b/pfx"), false).unwrap(), "/b/New/save");
+        assert_eq!(at(&saved("/b/New/save", Some("/b/New")), None, false).unwrap(), "/b/New/save");
+        // In the home, or the game's own.
+        let s = saved("/home/me/.config/unity3d/Us/Game", None);
+        assert_eq!(at(&s, None, false).unwrap(), "/home/me/.config/unity3d/Us/Game");
+        assert_eq!(at(&s, None, true).unwrap(), "/home/me/.local/share/lobby/sandboxes/game/.config/unity3d/Us/Game");
+        let s = saved("/home/me/.local/share/lobby/sandboxes/game/.config/Game", None);
+        assert_eq!(at(&s, None, false).unwrap(), "/home/me/.config/Game");
+        assert_eq!(at(&s, None, true).unwrap(), "/home/me/.local/share/lobby/sandboxes/game/.config/Game");
+        // A name for a game Lobby forgot.
+        assert_eq!(name_of("cozy-game-restoration", &[]), "Cozy Game Restoration");
+    }
 
     #[test]
     fn lists_files_with_sizes() {
