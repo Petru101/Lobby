@@ -3145,8 +3145,18 @@ impl Ui {
                 button.connect_clicked(move |_| {
                     let Some(page) = page.borrow().clone() else { return };
                     if steam {
-                        page.close();
-                        u.uninstall(&id, false);
+                        // Steam asks, but knows nothing of saves that would be lost.
+                        let Some(game) = u.game(&id) else { return };
+                        let (u, id) = (u.clone(), id.clone());
+                        glib::spawn_future_local(async move {
+                            match gio::spawn_blocking(move || crate::backups::before_uninstalling(&game)).await.ok().flatten() {
+                                Some((true, _)) => u.ask_uninstall(&id, &page),
+                                _ => {
+                                    page.close();
+                                    u.uninstall(&id, false);
+                                }
+                            }
+                        });
                     } else {
                         u.ask_uninstall(&id, &page);
                     }
@@ -3172,6 +3182,13 @@ impl Ui {
         alert.add_responses(&[("cancel", "Cancel"), ("uninstall", "Uninstall")]);
         alert.set_response_appearance("uninstall", adw::ResponseAppearance::Destructive);
         alert.set_default_response(Some("cancel"));
+        // What happens to its saves, added once looked up.
+        let (a, g, body) = (alert.clone(), game.clone(), body.clone());
+        glib::spawn_future_local(async move {
+            if let Some((_, note)) = gio::spawn_blocking(move || crate::backups::before_uninstalling(&g)).await.ok().flatten() {
+                a.set_body(&format!("{body}\n\n{note}"));
+            }
+        });
         let check = gtk::CheckButton::builder().label("Also delete its Wine prefix").build();
         if let Some(prefix) = crate::log::timed("question: its prefix", || crate::uninstall::prefix(&game)) {
             let shared = crate::log::timed("question: other games in its prefix", || crate::uninstall::prefix_shared_with(&prefix, &game, &self.lib.borrow().games));
@@ -3184,7 +3201,7 @@ impl Ui {
                 check.set_active(true);
                 match cloud {
                     Some(store) => format!("{}: its settings and saves on this computer. Its saves go to {store}'s cloud first.", prefix.display()),
-                    None => format!("{}: its settings and saves on this computer, which go with it.", prefix.display()),
+                    None => format!("{}: its settings on this computer, which go with it.", prefix.display()),
                 }
             };
             let label = gtk::Label::builder().label(&note).wrap(true).xalign(0.0).build();
@@ -3256,12 +3273,18 @@ impl Ui {
             }
             for f in found {
                 let title = match f.what {
+                    _ if f.registry.is_some() => "Saves in its Windows registry".to_string(),
                     "Saves" => "Save folder".to_string(),
                     cloud => format!("Save folder ({cloud})"),
                 };
-                let row = adw::ActionRow::builder().title(title).subtitle(f.path.display().to_string()).subtitle_selectable(true).use_markup(false).build();
+                let place = match &f.registry {
+                    Some(key) => format!("{key}, kept in {}", f.path.display()),
+                    None => f.path.display().to_string(),
+                };
+                let row = adw::ActionRow::builder().title(title).subtitle(place).subtitle_selectable(true).use_markup(false).build();
                 row.add_css_class("property");
                 let open = gtk::Button::builder().label("Open").valign(gtk::Align::Center).build();
+                open.set_visible(f.registry.is_none());
                 let (w, path) = (u.window.clone(), f.path.clone());
                 open.connect_clicked(move |_| {
                     gtk::FileLauncher::new(Some(&gio::File::for_path(&path))).launch(Some(&w), gio::Cancellable::NONE, |_| {});

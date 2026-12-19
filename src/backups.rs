@@ -47,6 +47,19 @@ pub struct Saved {
     /// The game's own folder then, when its saves were in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub game_folder: Option<PathBuf>,
+    /// Not files but this key of the Windows setup's registry (`from` is the registry's file):
+    /// the copy holds it as `REGISTRY`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry: Option<String>,
+}
+
+const REGISTRY: &str = "registry.txt";
+
+/// What's backed up of one place, as it is now.
+struct Part {
+    from: PathBuf,
+    files: Vec<(PathBuf, u64, u64)>,
+    registry: Option<(String, String)>,
 }
 
 pub fn dir(game_id: &str) -> PathBuf {
@@ -70,11 +83,30 @@ pub fn list(game_id: &str) -> Vec<Backup> {
     out
 }
 
-/// The folders worth backing up: the game's save folders, but not one holding its program
-/// (some games save beside it: that would copy the whole game).
-fn folders(game: &Game) -> Vec<PathBuf> {
+/// The places worth backing up: the game's save folders, but not one holding its program (some
+/// games save beside it: that would copy the whole game). None when they hold only logs.
+fn parts(game: &Game) -> Vec<Part> {
     let program = game.program().map(Path::to_path_buf);
-    crate::save_folders::find(game).into_iter().map(|f| f.path).filter(|p| p.is_dir() && !program.as_ref().is_some_and(|x| x.starts_with(p))).collect()
+    let out: Vec<Part> = crate::save_folders::find(game)
+        .into_iter()
+        .filter_map(|f| {
+            if let Some(key) = f.registry {
+                let text = crate::registry::read(f.path.parent()?, &key)?;
+                return Some(Part { files: vec![(REGISTRY.into(), text.len() as u64, modified(&fs::metadata(&f.path).ok()?))], from: f.path, registry: Some((key, text)) });
+            }
+            let list = match f.only {
+                Some(only) => only.into_iter().filter_map(|p| fs::metadata(f.path.join(&p)).ok().map(|m| (p, m.len(), modified(&m)))).collect(),
+                None if f.path.is_dir() && !program.as_ref().is_some_and(|x| x.starts_with(&f.path)) => files(&f.path),
+                None => return None,
+            };
+            Some(Part { from: f.path, files: list, registry: None })
+        })
+        .collect();
+    if out.iter().any(|p| p.registry.is_some() || p.files.iter().any(|(f, size, _)| *size > 0 && crate::save_folders::is_save(f))) { out } else { Vec::new() }
+}
+
+fn modified(m: &fs::Metadata) -> u64 {
+    m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())
 }
 
 /// Every file under a folder (links left out), relative to it, with its size and time.
@@ -87,8 +119,7 @@ fn files(root: &Path) -> Vec<(PathBuf, u64, u64)> {
             if meta.is_dir() {
                 todo.push(e.path());
             } else if meta.is_file() {
-                let time = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-                out.push((e.path().strip_prefix(root).unwrap_or(&e.path()).to_path_buf(), meta.len(), time));
+                out.push((e.path().strip_prefix(root).unwrap_or(&e.path()).to_path_buf(), meta.len(), modified(&meta)));
             }
         }
     }
@@ -128,20 +159,24 @@ pub(crate) fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
 /// Backs up the game's saves. None when it has none here, or nothing changed since the
 /// newest backup.
 pub fn take(game: &Game, why: &str) -> Result<Option<Backup>, String> {
-    let folders = folders(game);
-    let listed: Vec<Vec<(PathBuf, u64, u64)>> = folders.iter().map(|f| files(f)).collect();
-    let count: usize = listed.iter().map(Vec::len).sum();
+    let parts = parts(game);
+    let count: usize = parts.iter().map(|p| p.files.len()).sum();
     if count == 0 {
         return Ok(None);
     }
-    let bytes: u64 = listed.iter().flatten().map(|(_, size, _)| size).sum();
+    let bytes: u64 = parts.iter().flat_map(|p| &p.files).map(|(_, size, _)| size).sum();
     if bytes > LIMIT {
         return Err(format!("its save folders hold {}, more than Lobby backs up", crate::windows_saves::size_text(bytes)));
     }
     let mut text = String::new();
-    for (folder, list) in folders.iter().zip(&listed) {
-        text.push_str(&format!("{}\n", folder.display()));
-        for (path, size, time) in list {
+    for p in &parts {
+        text.push_str(&format!("{}\n", p.from.display()));
+        // The registry's file changes every time anything runs in the setup: what it says counts.
+        if let Some((key, said)) = &p.registry {
+            text.push_str(&format!("{key}\n{said}\n"));
+            continue;
+        }
+        for (path, size, time) in &p.files {
             text.push_str(&format!("{}\t{size}\t{time}\n", path.display()));
         }
     }
@@ -158,12 +193,16 @@ pub fn take(game: &Game, why: &str) -> Result<Option<Backup>, String> {
     let _ = fs::remove_dir_all(&taking);
     let result = (|| -> Result<Vec<Saved>, String> {
         let mut saved = Vec::new();
-        for (i, (folder, list)) in folders.iter().zip(&listed).enumerate() {
+        for (i, p) in parts.iter().enumerate() {
             let copy_dir = taking.join(i.to_string());
-            for (path, ..) in list {
-                copy(&folder.join(path), &copy_dir.join(path)).map_err(|e| format!("couldn't copy {}: {e}", folder.join(path).display()))?;
+            if let Some((_, text)) = &p.registry {
+                fs::create_dir_all(&copy_dir).and_then(|()| fs::write(copy_dir.join(REGISTRY), crate::registry::to_bytes(text))).map_err(|e| e.to_string())?;
+            } else {
+                for (path, ..) in &p.files {
+                    copy(&p.from.join(path), &copy_dir.join(path)).map_err(|e| format!("couldn't copy {}: {e}", p.from.join(path).display()))?;
+                }
             }
-            saved.push(Saved { from: folder.clone(), copy: i.to_string(), game_folder: game_folder_of(game, folder) });
+            saved.push(Saved { from: p.from.clone(), copy: i.to_string(), game_folder: game_folder_of(game, &p.from), registry: p.registry.as_ref().map(|r| r.0.clone()) });
         }
         Ok(saved)
     })();
@@ -190,10 +229,19 @@ pub fn take(game: &Game, why: &str) -> Result<Option<Backup>, String> {
 pub fn restore(game: &Game, backup: &Backup) -> Result<usize, String> {
     // All of them found before anything is written.
     let places = backup.folders.iter().map(|f| place(game, f)).collect::<Result<Vec<_>, _>>()?;
+    if backup.folders.iter().zip(&places).any(|(f, to)| f.registry.is_some() && to.parent().is_some_and(crate::import::in_use)) {
+        return Err(format!("{} (or something else in its Windows setup) is still running. Close it and try again.", game.name));
+    }
     take(game, "before restoring an older backup").map_err(|e| format!("The saves there now couldn't be backed up first ({e}), so nothing was restored."))?;
     let mut count = 0;
     for (f, to) in backup.folders.iter().zip(&places) {
         let from = backup.dir.join(&f.copy);
+        if let Some(key) = &f.registry {
+            let text = fs::read(from.join(REGISTRY)).map_err(|e| format!("{}: {e}", from.display()))?;
+            crate::registry::write(to.parent().unwrap_or(to), key, &crate::registry::from_bytes(&text))?;
+            count += 1;
+            continue;
+        }
         for (path, ..) in files(&from) {
             copy(&from.join(&path), &to.join(&path)).map_err(|e| format!("couldn't put back {}: {e}", to.join(&path).display()))?;
             count += 1;
@@ -230,7 +278,7 @@ fn place(game: &Game, saved: &Saved) -> Result<PathBuf, String> {
     let isolated = crate::store::data_home().join("lobby/sandboxes").join(&game.id);
     let homes = (home.as_path(), isolated.as_path(), crate::sandbox::level(game) == crate::sandbox::Level::Isolated);
     place_in(saved, &folders, game.folder(), prefix.as_deref(), homes).ok_or_else(|| {
-        if prefix.is_none() && has_drive_c(&saved.from) {
+        if prefix.is_none() && (has_drive_c(&saved.from) || saved.registry.is_some()) {
             format!("{} hasn't been started since it was installed, so it has no place for its saves yet. Start it once, close it, and put them back then.", game.name)
         } else {
             format!("Lobby doesn't know where {} is installed, so it can't tell where its saves go.", game.name)
@@ -242,6 +290,9 @@ fn place(game: &Game, saved: &Saved) -> Result<PathBuf, String> {
 /// Windows setup, and the user's home, the game's own, and whether it uses that one.
 fn place_in(saved: &Saved, folders: &[&Path], folder: Option<&Path>, prefix: Option<&Path>, (home, own, isolated): (&Path, &Path, bool)) -> Option<PathBuf> {
     let from = &saved.from;
+    if saved.registry.is_some() {
+        return prefix.map(|p| p.join("user.reg"));
+    }
     if let Some(rest) = saved.game_folder.as_ref().and_then(|f| from.strip_prefix(f).ok()) {
         if folders.iter().any(|f| from.starts_with(f)) {
             return Some(from.clone());
@@ -271,9 +322,34 @@ fn place_in(saved: &Saved, folders: &[&Path], folder: Option<&Path>, prefix: Opt
     Some(from.clone())
 }
 
-/// Every game with backups, by its id, newest backup first in each.
+/// What uninstalling means for the game's saves, for the question before it: whether to warn
+/// (they'd be lost, or may be), and the words. None when there's nothing to say. (Reshine was
+/// uninstalled after 4 hours of play with no saves found, and nobody was told.)
+pub fn before_uninstalling(game: &Game) -> Option<(bool, String)> {
+    let parts = parts(game);
+    let bytes: u64 = parts.iter().flat_map(|p| &p.files).map(|f| f.1).sum();
+    if bytes > LIMIT {
+        return Some((true, format!("Its save folders hold {}, more than Lobby copies. Copy them yourself first if you want to keep them.", crate::windows_saves::size_text(bytes))));
+    }
+    if !parts.is_empty() {
+        return Some((false, "Its saves are kept, in Saved Games in the main menu.".into()));
+    }
+    let played = crate::playtime::of(&crate::playtime::load(), game).seconds();
+    if played >= 5 * 60 {
+        return Some((true, format!("You've played it for {}, but Lobby found no saves of it to keep. If it has any on this computer, they're lost with it.", crate::playtime::text(played))));
+    }
+    None
+}
+
+/// Whether a backup holds a save, not only logs (older ones can).
+fn holds_saves(b: &Backup) -> bool {
+    b.folders.iter().any(|f| f.registry.is_some() || files(&b.dir.join(&f.copy)).iter().any(|(p, size, _)| *size > 0 && crate::save_folders::is_save(p)))
+}
+
+/// Every game with backups, by its id, newest backup first in each. Not one whose backups hold
+/// only logs.
 pub fn all() -> Vec<(String, Vec<Backup>)> {
-    let mut out: Vec<(String, Vec<Backup>)> = ids().into_iter().map(|id| (id.clone(), list(&id))).filter(|(_, l)| !l.is_empty()).collect();
+    let mut out: Vec<(String, Vec<Backup>)> = ids().into_iter().map(|id| (id.clone(), list(&id))).filter(|(_, l)| l.iter().any(holds_saves)).collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out
 }
@@ -361,6 +437,9 @@ pub fn offer(game: &Game) -> Option<(Backup, Option<String>)> {
         return Some((backup.clone(), Some(e.clone())));
     }
     let there = backup.folders.iter().zip(places.into_iter().flatten()).any(|(f, place)| {
+        if let Some(key) = &f.registry {
+            return place.parent().and_then(|p| crate::registry::read(p, key)).is_some_and(|now| fs::read(backup.dir.join(&f.copy).join(REGISTRY)).is_ok_and(|b| b == crate::registry::to_bytes(&now)));
+        }
         files(&backup.dir.join(&f.copy)).into_iter().any(|(path, size, time)| {
             fs::metadata(place.join(path)).is_ok_and(|m| m.len() == size && m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).is_some_and(|d| d.as_secs() == time))
         })
@@ -396,8 +475,10 @@ pub fn catch_up(games: &[Game]) -> Vec<String> {
     note_removed(games);
     let now = crate::store::now();
     let mut taken = Vec::new();
+    // Read once for all of them.
+    let _index = crate::windows_saves::index();
     for game in games.iter().filter(|g| !g.gone && g.kind == Kind::Game) {
-        let newest = folders(game).iter().flat_map(|f| files(f)).map(|(_, _, time)| time).max();
+        let newest = parts(game).iter().flat_map(|p| p.files.iter().map(|f| f.2)).max();
         if newest.is_none_or(|t| t + SETTLED > now) {
             continue;
         }
@@ -416,7 +497,7 @@ mod tests {
 
     #[test]
     fn puts_saves_where_the_game_is_now() {
-        let saved = |from: &str, folder: Option<&str>| Saved { from: from.into(), copy: "0".into(), game_folder: folder.map(Into::into) };
+        let saved = |from: &str, folder: Option<&str>| Saved { from: from.into(), copy: "0".into(), game_folder: folder.map(Into::into), registry: None };
         let homes = |isolated| (Path::new("/home/me"), Path::new("/home/me/.local/share/lobby/sandboxes/game"), isolated);
         let new = Path::new("/b/New");
         let at = |s: &Saved, prefix: Option<&str>, isolated| place_in(s, &[new], Some(new), prefix.map(Path::new), homes(isolated)).map(|p| p.display().to_string());

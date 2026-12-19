@@ -115,7 +115,19 @@ fn parse_manifest(text: &str) -> Result<Vec<SavePaths>, String> {
 }
 
 /// The index, fetched again when over a week old (the old one serves when that fails).
-pub(crate) fn index() -> Vec<SavePaths> {
+/// Shared while someone holds it: going through every game read its 53,000 once for each.
+pub(crate) fn index() -> std::sync::Arc<Vec<SavePaths>> {
+    static HELD: std::sync::Mutex<std::sync::Weak<Vec<SavePaths>>> = std::sync::Mutex::new(std::sync::Weak::new());
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(games) = held.upgrade() {
+        return games;
+    }
+    let games = std::sync::Arc::new(read_index());
+    *held = std::sync::Arc::downgrade(&games);
+    games
+}
+
+fn read_index() -> Vec<SavePaths> {
     let saved: Option<Index> = fs::read_to_string(index_file()).ok().and_then(|t| serde_json::from_str(&t).ok());
     if let Some(i) = saved.as_ref().filter(|i| i.version >= INDEX_VERSION && crate::store::now().saturating_sub(i.fetched) < WEEK) {
         return i.games.clone();

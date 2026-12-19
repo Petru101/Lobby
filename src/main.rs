@@ -30,6 +30,7 @@ mod run;
 mod running;
 mod runtime;
 mod playtime;
+mod registry;
 mod sandbox;
 mod save_folders;
 mod sizes;
@@ -63,7 +64,8 @@ const USAGE: &str = "usage: lobby                   open the window
        lobby update [<game>]   which of lobby's store installs have updates; update one
        lobby dlc <game> [<dlc>]  the DLC you own for a game lobby installed; install one
        lobby saves <game> [down|up|keep-cloud|keep-local]  sync a store game's cloud saves now
-       lobby uninstall <game> [--keep-prefix]  delete a game lobby installed (and its Wine prefix)
+       lobby uninstall <game> [--keep-prefix] [--anyway]  delete a game lobby installed (and its
+                               Wine prefix); --anyway: also when its saves can't be kept
        lobby free              games free to keep now and next (claim them from the window)
        lobby free --notify     a notification for new ones, whose Claim button opens the checkout
        lobby free --daily=on|off  the daily look for new ones (on: a systemd user timer)
@@ -206,7 +208,7 @@ fn main() -> ExitCode {
                 _ => ExitCode::FAILURE,
             }
         }
-        (Some("uninstall"), words) if !words.is_empty() => uninstall_game(&words.join(" "), args.iter().any(|a| a == "--keep-prefix")),
+        (Some("uninstall"), words) if !words.is_empty() => uninstall_game(&words.join(" "), args.iter().any(|a| a == "--keep-prefix"), args.iter().any(|a| a == "--anyway")),
         (Some("backups"), []) => back_up_changed(),
         (Some("saved-games"), []) => saved_games(),
         (Some("backups"), [game, what @ ..]) if what.len() <= 2 => save_backups(game, what),
@@ -1026,7 +1028,12 @@ fn how(query: &str) -> Result<(), String> {
         Err(why) => println!("Move: {why}"),
     }
     for f in save_folders::find(game) {
-        println!("{}: {}", f.what, f.path.display());
+        let part = match (&f.registry, &f.only) {
+            (Some(key), _) => format!(" ({key})"),
+            (_, Some(only)) => format!(" ({} file{} of it)", only.len(), if only.len() == 1 { "" } else { "s" }),
+            _ => String::new(),
+        };
+        println!("{}: {}{part}", f.what, f.path.display());
     }
     let parts: Vec<String> = uninstall::parts(game).iter().map(|(g, how)| uninstall::describe(g, how)).collect();
     println!("Uninstall: {}", parts.join("; then "));
@@ -1123,9 +1130,12 @@ fn sync_saves(query: &str, way: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn uninstall_game(query: &str, keep_prefix: bool) -> Result<(), String> {
+fn uninstall_game(query: &str, keep_prefix: bool, anyway: bool) -> Result<(), String> {
     let lib = Library::load().map_or_else(scan, Ok)?;
     let game = lib.find(query)?.clone();
+    if let Some((true, note)) = backups::before_uninstalling(&game).filter(|_| !anyway) {
+        return Err(format!("{} wasn't uninstalled. {note}\nTo uninstall it all the same: lobby uninstall {} --anyway", game.name, game.id));
+    }
     println!("Uninstalling {}…", game.name);
     for l in uninstall::uninstall(&game, &lib.games, !keep_prefix)? {
         println!("  {l}");
