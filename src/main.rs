@@ -26,6 +26,7 @@ mod moving;
 mod pad_keys;
 mod places;
 mod programs;
+mod protons;
 mod run;
 mod running;
 mod runtime;
@@ -108,6 +109,9 @@ const USAGE: &str = "usage: lobby                   open the window
        lobby shortcut <slug>   what such an app-menu entry runs: starts its program
        lobby proton <game> [<name> | default] [--anyway]  the Proton it starts with; pick another
                                of Steam's (default: the one it was set up with)
+       lobby protons           GE-Proton and the like (not Steam's own), and the games using each
+       lobby protons update    download the newest GE-Proton, for games set up from then on
+       lobby protons remove <name>  delete one no game uses
        lobby backups           back up every game's saves that changed since their last backup
        lobby saved-games       every game with save backups, installed or not
        lobby backups <game> [now | restore [<n>]]  its save backups (newest is 1); back up now;
@@ -171,6 +175,9 @@ fn main() -> ExitCode {
         (Some("move"), [game, into]) => move_game(game, into),
         (Some("stop"), words) if !words.is_empty() => stop_game(&words.join(" ")),
         (Some(what @ ("hide" | "unhide" | "favourite" | "unfavourite")), words) if !words.is_empty() => mark(what, &words.join(" ")),
+        (Some("protons"), []) => list_protons(),
+        (Some("protons"), ["update"]) => update_protons(),
+        (Some("protons"), ["remove", name]) => remove_proton(name),
         (Some("proton"), [game, pick @ ..]) if pick.len() <= 1 => proton(game, pick.first().copied(), args.iter().any(|a| a == "--anyway")),
         (Some("frame-rate"), [game, on @ ..]) if on.len() <= 1 => frame_rate(game, on.first().copied()),
         (Some("controller"), [_, ..]) => controller(&args[1], &args[2..].join(" ")),
@@ -1523,6 +1530,36 @@ fn self_update() -> Result<(), String> {
     println!("Downloading Lobby {}…", update.version);
     appimage::install(&update)?;
     println!("Lobby {} is in place: it starts from the next time Lobby does.", update.version);
+    Ok(())
+}
+
+/// The Protons besides Steam's own, and what uses each.
+fn list_protons() -> Result<(), String> {
+    let games = Library::load().unwrap_or_default().games;
+    for p in protons::installed(&games) {
+        println!("{} ({}): {}", p.name, windows_saves::size_text(protons::size(&p.dir)), p.kept().unwrap_or_else(|| format!("Nothing uses it: lobby protons remove {}", p.name)));
+        for u in &p.users {
+            println!("    {u}");
+        }
+    }
+    Ok(())
+}
+
+fn update_protons() -> Result<(), String> {
+    let Some(name) = protons::newer()? else {
+        println!("There's no newer GE-Proton.");
+        return Ok(());
+    };
+    println!("Downloading {name}…");
+    println!("{} is ready: games set up from now on use it. The others keep the one they have.", protons::get()?);
+    Ok(())
+}
+
+fn remove_proton(name: &str) -> Result<(), String> {
+    let games = Library::load().ok_or("Lobby has no saved library yet: run lobby scan first.")?.games;
+    let found = protons::installed(&games).into_iter().find(|p| p.name.eq_ignore_ascii_case(name)).ok_or(format!("There's no {name} in Steam's compatibility tools (lobby protons lists them)."))?;
+    protons::remove(&found.dir, &games)?;
+    println!("Removed {}.", found.name);
     Ok(())
 }
 

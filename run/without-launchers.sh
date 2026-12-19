@@ -68,6 +68,10 @@ view_args() {
     for path in "${rw[@]}"; do
         [ -n "$path" ] && args+=(--bind "$path" "$path")
     done
+    # No portals: KDE's crashes without its desktop, and each crash was reported on the real one.
+    for path in /usr/libexec/xdg-desktop-portal /usr/libexec/xdg-desktop-portal-kde; do
+        [ -e "$path" ] && args+=(--ro-bind /dev/null "$path")
+    done
     args+=(--bind "$out" "$out" --unshare-net --unshare-pid --die-with-parent --chdir "$home" --setenv HOME "$home" --unsetenv DBUS_SESSION_BUS_ADDRESS --unsetenv DISPLAY --unsetenv WAYLAND_DISPLAY)
 }
 

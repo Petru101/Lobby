@@ -3,6 +3,7 @@
 
 mod covers;
 mod pad;
+mod protons;
 mod saves;
 mod shortcuts;
 
@@ -572,6 +573,7 @@ fn build(app: &adw::Application) {
     let places_button = menu_item("Where Lobby Looks");
     let shortcuts_button = menu_item("App Menu Shortcuts");
     let setups_button = menu_item("Windows Setups");
+    let protons_button = menu_item("Proton Versions");
     let about_button = menu_item("About Lobby");
     // Gaming mode: the window fills the screen and no desktop answers its window buttons, which
     // a controller can't reach either. Closing it is in the menu instead.
@@ -841,6 +843,7 @@ fn build(app: &adw::Application) {
         dialog.present(Some(&owner));
     });
     ui.self_update();
+    ui.offer_proton();
     let u = ui.clone();
     missing_banner.connect_button_clicked(move |_| u.explain_missing(&missing, steam.as_deref()));
     let u = Rc::downgrade(&ui);
@@ -869,6 +872,11 @@ fn build(app: &adw::Application) {
     saves_button.connect_clicked(move |_| {
         m.popdown();
         u.saved_games(None);
+    });
+    let (u, m) = (ui.clone(), main_menu.clone());
+    protons_button.connect_clicked(move |_| {
+        m.popdown();
+        u.proton_versions(None);
     });
     let u = ui.clone();
     free_button.connect_clicked(move |_| u.free_games());
@@ -1649,7 +1657,7 @@ impl Ui {
     /// home of its own (run/leaving-test.sh): it really deletes.
     async fn do_for_checking(self: &Rc<Self>, script: &str) {
         let steps: Vec<(u64, &str, &str)> = script.split(';').filter_map(|s| { let mut w = s.split_whitespace(); Some((w.next()?.parse().ok()?, w.next()?, w.next()?)) }).collect();
-        let mut ids: Vec<&str> = steps.iter().filter(|(_, what, _)| !matches!(*what, "press" | "look")).map(|(_, _, id)| *id).collect();
+        let mut ids: Vec<&str> = steps.iter().filter(|(_, what, _)| !matches!(*what, "press" | "look" | "protons")).map(|(_, _, id)| *id).collect();
         ids.sort();
         ids.dedup();
         let end = steps.iter().map(|(t, ..)| *t).max().unwrap_or(0) + 8000;
@@ -1668,6 +1676,7 @@ impl Ui {
                     "page" => page = self.details(id),
                     "close" => { if let Some(p) = page.take() { p.force_close(); } }
                     "saves" => self.saved_games(Some(id.to_string())),
+                    "protons" => self.proton_versions(None),
                     "look" => self.rescan(),
                     // The button with that label or tooltip ("_" for a space), wherever it is.
                     "press" => {

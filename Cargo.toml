@@ -16,7 +16,7 @@ minisign-verify = "0.3"
 # Built in from github.com/Petru101/gamefix at this commit (run/pin-gamefix.sh moves it); a gamefix
 # checkout beside this one (../gaming) is used instead when .cargo/config.toml patches it in
 # (run/cargo.sh writes that).
-gamefix = { git = "https://github.com/Petru101/gamefix", rev = "cb7c8c5c1da02f4367c57c7be0dcf56d38e2a234" }
+gamefix = { git = "https://github.com/Petru101/gamefix", rev = "38b1d3d03fc3a4f6db9897ca37273d4c0acd9951" }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

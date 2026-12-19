@@ -11,7 +11,7 @@ pub const CONNECTS: &str = "Nothing about you or what you play goes to Lobby's m
 
 /// Each one's name, and what goes there and when.
 pub const CONNECTIONS: &[(&str, &str)] = &[
-    ("GitHub", "Asked for new versions of Lobby (see Updates), and downloads: legendary, gogdl and umu, anti-cheat runtimes, GE-Proton, and lists of anti-cheat games and of where games keep their saves. No personal details."),
+    ("GitHub", "Asked for new versions of Lobby (see Updates) and of GE-Proton (see Proton Versions in the menu), and downloads: legendary, gogdl and umu, anti-cheat runtimes, GE-Proton, and lists of anti-cheat games and of where games keep their saves. No personal details."),
     ("Steam's store", "When a scan finds a game with no cover: its name and its folder's name are sent as search words, to find its cover and real name. No account."),
     ("itch.io", "The same search for folders named like an itch.io game. Lobby also reads your browsers' download history on this computer to find downloads from itch.io pages, keeps only those, and asks itch.io about those pages, so it can see which ones."),
     ("Epic and GOG, not signed in", "The list of free games, with your country from your system's language. Covers, and details of each GOG game by its id."),
