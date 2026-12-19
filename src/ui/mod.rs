@@ -1130,6 +1130,35 @@ fn snapshot_for_checking(ui: &Rc<Ui>) {
         if std::env::var_os("LOBBY_SNAPSHOT_FREE").is_some() {
             u.free_games();
         }
+        // LOBBY_SNAPSHOT_PRESS=<label>@<game>,...: presses those buttons of the free games' cards
+        // (give it an XDG_DATA_HOME of its own: what's dismissed is saved).
+        if let Ok(presses) = std::env::var("LOBBY_SNAPSHOT_PRESS") {
+            for press in presses.split(',') {
+                glib::timeout_future(std::time::Duration::from_secs(4)).await;
+                let (label, game) = press.split_once('@').unwrap_or_default();
+                fn find(w: &gtk::Widget, label: &str, game: &str, inside: bool) -> Option<gtk::Button> {
+                    let inside = inside || w.is::<gtk::FlowBoxChild>() && w.tooltip_text().is_some_and(|t| t == game);
+                    if let Some(b) = w.downcast_ref::<gtk::Button>().filter(|b| inside && b.label().is_some_and(|l| l == label)) {
+                        return Some(b.clone());
+                    }
+                    let mut child = w.first_child();
+                    while let Some(c) = child {
+                        if let Some(b) = find(&c, label, game, inside) {
+                            return Some(b);
+                        }
+                        child = c.next_sibling();
+                    }
+                    None
+                }
+                let button = find(u.window.upcast_ref(), label, game, false);
+                eprintln!("press: {label} on {game}: {}", if button.is_some() { "pressed" } else { "no such button" });
+                if let Some(b) = button {
+                    b.emit_clicked();
+                }
+            }
+            glib::timeout_future(std::time::Duration::from_secs(1)).await;
+            eprintln!("press: the header says {:?}", u.free_button.label().unwrap_or_default());
+        }
         if std::env::var_os("LOBBY_SNAPSHOT_REFRESH").is_some() {
             u.rescan_button.emit_clicked();
         }
@@ -3596,8 +3625,8 @@ impl Ui {
     /// What's free to keep now and next, each with whether the account has it and a way to
     /// claim it: Epic's in lobby's window (the user places the order), the rest in the browser.
     fn free_games(self: &Rc<Self>) {
-        // Three groups: free now and not yours yet, free now and already in your library,
-        // free soon. Each shows only with games in it.
+        // Free now and not yours yet, free now and already in your library, free soon, and
+        // dismissed. Each group shows only with games in it.
         let group = |title: &str| {
             let flow = gtk::FlowBox::builder().valign(gtk::Align::Start).homogeneous(true).min_children_per_line(2).max_children_per_line(6).column_spacing(12).row_spacing(18).selection_mode(gtk::SelectionMode::None).build();
             let heading = gtk::Label::builder().label(title).xalign(0.0).build();
@@ -3610,7 +3639,8 @@ impl Ui {
         let (claimable, flow) = group("Free now");
         let (yours, yours_flow) = group("Free now, already in your library");
         let (coming, coming_flow) = group("Coming next");
-        let nothing = gtk::Label::builder().label("Nothing new to claim right now: every game free today is already in your library.").xalign(0.0).wrap(true).visible(false).build();
+        let (dismissed, dismissed_flow) = group("Dismissed");
+        let nothing = gtk::Label::builder().xalign(0.0).wrap(true).visible(false).build();
         nothing.add_css_class("dim-label");
         let status = adw::StatusPage::builder().title("Looking for free games…").build();
         status.set_child(Some(&gtk::Spinner::builder().spinning(true).width_request(32).height_request(32).build()));
@@ -3625,6 +3655,7 @@ impl Ui {
         page.append(&claimable);
         page.append(&yours);
         page.append(&coming);
+        page.append(&dismissed);
         let u = self.clone();
         daily.connect_active_notify(move |row| {
             let on = row.is_active();
@@ -3659,35 +3690,59 @@ impl Ui {
                 }
             };
             let signed_in = crate::stores::Store::Epic.account().is_some();
-            let mut to_claim = Vec::new();
-            for g in &games {
-                let owned = crate::free::owned(g, &items);
-                if !owned && g.from.is_none() && signed_in && g.store == crate::stores::Store::Epic.name() {
-                    to_claim.push(g.clone());
+            let games: Vec<_> = games.into_iter().map(|g| (crate::free::owned(&g, &items), g)).collect();
+            let claimable_now = Rc::new(RefCell::new(Vec::new()));
+            let (c, v, d) = (claimable_now.clone(), u.clone(), dialog.clone());
+            claim_all.connect_clicked(move |_| {
+                d.close();
+                v.claim(c.borrow().clone());
+            });
+            // Puts every game in its group; again when one is dismissed or brought back.
+            let fill: Rc<RefCell<Option<Box<dyn Fn()>>>> = Rc::default();
+            let (f, d) = (Rc::downgrade(&fill), dialog.clone());
+            let groups = [(claimable, flow), (yours, yours_flow), (coming, coming_flow), (dismissed, dismissed_flow)];
+            fill.replace(Some(Box::new(move || {
+                for (section, flow) in &groups {
+                    section.set_visible(false);
+                    flow.remove_all();
                 }
-                let (section, into) = match (g.from.is_some(), owned) {
-                    (true, _) => (&coming, &coming_flow),
-                    (false, true) => (&yours, &yours_flow),
-                    (false, false) => (&claimable, &flow),
-                };
-                section.set_visible(true);
-                into.append(&u.free_card(g, owned, signed_in, &dialog));
-            }
-            nothing.set_visible(!claimable.is_visible() && yours.is_visible());
-            if !to_claim.is_empty() {
-                claim_all.set_label(&format!("Claim all on Epic ({})", to_claim.len()));
-                claim_all.set_visible(true);
-                let (u, d) = (u.clone(), dialog.clone());
-                claim_all.connect_clicked(move |_| {
-                    d.close();
-                    u.claim(to_claim.clone());
-                });
-            }
+                let mut claim = claimable_now.borrow_mut();
+                claim.clear();
+                for (owned, g) in &games {
+                    let dismissed = crate::free::dismissed(g);
+                    let (section, into) = &groups[match (g.from.is_some(), owned, dismissed) {
+                        (true, ..) => 2,
+                        (false, true, _) => 1,
+                        (false, false, true) => 3,
+                        (false, false, false) => 0,
+                    }];
+                    if !owned && !dismissed && g.from.is_none() && signed_in && g.store == crate::stores::Store::Epic.name() {
+                        claim.push(g.clone());
+                    }
+                    section.set_visible(true);
+                    let f = f.clone();
+                    let again = move || {
+                        if let Some(f) = f.upgrade() {
+                            // Not from inside the button being pressed, which goes with its card.
+                            glib::idle_add_local_once(move || f.borrow().iter().for_each(|fill| fill()));
+                        }
+                    };
+                    into.append(&u.free_card(g, *owned, dismissed, signed_in, &d, again));
+                }
+                let [(claimable, _), (yours, _), _, (dismissed, _)] = &groups;
+                nothing.set_visible(!claimable.is_visible() && (yours.is_visible() || dismissed.is_visible()));
+                nothing.set_label(if dismissed.is_visible() { "Nothing left to claim right now: every game free today is in your library or dismissed." } else { "Nothing new to claim right now: every game free today is already in your library." });
+                claim_all.set_label(&format!("Claim all on Epic ({})", claim.len()));
+                claim_all.set_visible(!claim.is_empty());
+            })));
+            fill.borrow().iter().for_each(|fill| fill());
+            // Kept as long as the dialog is.
+            dialog.connect_closed(move |_| drop(fill.take()));
             stack.set_visible_child_name("list");
         });
     }
 
-    /// Claims every free-now Epic game the account doesn't have (the notification's Claim);
+    /// Claims every Epic game there is to claim (the notification's Claim);
     /// with none, the free games are shown.
     fn claim_unclaimed(self: &Rc<Self>) {
         self.window.present();
@@ -3695,7 +3750,7 @@ impl Ui {
         glib::spawn_future_local(async move {
             let all = gio::spawn_blocking(|| {
                 let epic = crate::stores::epic::owned_items();
-                crate::free::list().unwrap_or_default().into_iter().filter(|g| g.from.is_none() && !crate::free::owned(g, &epic)).collect::<Vec<_>>()
+                crate::free::list().unwrap_or_default().into_iter().filter(|g| crate::free::to_claim(g, &epic)).collect::<Vec<_>>()
             })
             .await
             .unwrap_or_default();
@@ -3724,7 +3779,7 @@ impl Ui {
             let Ok(Ok((count, new))) = gio::spawn_blocking(move || {
                 crate::free::list().map(|games| {
                     let epic = crate::stores::epic::owned_items();
-                    let count = games.iter().filter(|g| g.from.is_none() && !crate::free::owned(g, &epic)).count();
+                    let count = games.iter().filter(|g| crate::free::to_claim(g, &epic)).count();
                     (count, !checking && crate::free::any_not_announced(&games, &epic))
                 })
             })
@@ -3739,7 +3794,7 @@ impl Ui {
         });
     }
 
-    fn free_card(self: &Rc<Self>, g: &crate::free::FreeGame, owned: bool, signed_in: bool, dialog: &adw::Dialog) -> gtk::FlowBoxChild {
+    fn free_card(self: &Rc<Self>, g: &crate::free::FreeGame, owned: bool, dismissed: bool, signed_in: bool, dialog: &adw::Dialog, again: impl Fn() + 'static) -> gtk::FlowBoxChild {
         use crate::free::Claim;
         let overlay = gtk::Overlay::builder().width_request(120).height_request(180).overflow(gtk::Overflow::Hidden).halign(gtk::Align::Center).build();
         overlay.add_css_class("cover");
@@ -3764,7 +3819,7 @@ impl Ui {
         // Owned or coming games' group says it all: only games to claim get a button.
         // Epic's giveaway can be another store item of a game the account already has (Sker
         // Ritual, Home): its checkout still adds it, but it's the same game, so it isn't offered.
-        if !owned && g.from.is_none() {
+        if !owned && !dismissed && g.from.is_none() {
             let label = if (epic && signed_in) || gog { "Claim" } else if epic { "Sign in to Epic to claim" } else { "Open in browser" };
             let button = gtk::Button::builder().label(label).margin_top(4).sensitive(!epic || signed_in).build();
             button.add_css_class("pill");
@@ -3784,6 +3839,20 @@ impl Ui {
                     d.close();
                     u.claim(vec![game.clone()]);
                 }
+            });
+        }
+        if !owned && g.from.is_none() {
+            let button = gtk::Button::builder().label(if dismissed { "Bring back" } else { "Dismiss" }).tooltip_text(if dismissed { "Offer it again" } else { "Not for you: it's no longer counted or announced, and goes to Dismissed below" }).build();
+            button.add_css_class("pill");
+            button.add_css_class("flat");
+            body.append(&button);
+            let (u, game) = (self.clone(), g.clone());
+            button.connect_clicked(move |_| match crate::free::dismiss(&game, !dismissed) {
+                Ok(()) => {
+                    again();
+                    u.check_free();
+                }
+                Err(e) => u.alert("Couldn't save that", &e),
             });
         }
         gtk::FlowBoxChild::builder().child(&body).tooltip_text(&g.title).build()

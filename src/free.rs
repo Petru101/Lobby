@@ -267,6 +267,44 @@ fn plain_time(t: &str) -> Option<u64> {
     u64::try_from(days * 86_400 + h.first()? * 3600 + h.get(1).copied().unwrap_or(0) * 60 + h.get(2).copied().unwrap_or(0)).ok()
 }
 
+/// Free games the user doesn't want (~/.local/share/lobby/free-dismissed.json): not counted,
+/// announced or claimed with the others, and shown in a group of their own. By store and name,
+/// not by when it ends: a giveaway made longer, or given again, stays dismissed.
+fn dismissed_file() -> PathBuf {
+    crate::store::dir().join("free-dismissed.json")
+}
+
+fn dismissed_key(g: &FreeGame) -> String {
+    format!("{}:{}", g.store, g.title)
+}
+
+fn dismissed_keys() -> Vec<String> {
+    fs::read_to_string(dismissed_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+pub fn dismissed(g: &FreeGame) -> bool {
+    dismissed_keys().contains(&dismissed_key(g))
+}
+
+/// Dismisses a free game, or brings it back.
+pub fn dismiss(g: &FreeGame, yes: bool) -> Result<(), String> {
+    let mut keys = dismissed_keys();
+    let key = dismissed_key(g);
+    keys.retain(|k| *k != key);
+    if yes {
+        keys.push(key);
+    }
+    let (file, part) = (dismissed_file(), dismissed_file().with_extension("part"));
+    fs::create_dir_all(crate::store::dir()).map_err(|e| e.to_string())?;
+    fs::write(&part, serde_json::to_string(&keys).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    fs::rename(&part, &file).map_err(|e| e.to_string())
+}
+
+/// A game to claim: free now, not the account's yet, and not dismissed.
+pub fn to_claim(g: &FreeGame, epic: &crate::stores::epic::OwnedItems) -> bool {
+    g.from.is_none() && !dismissed(g) && !owned(g, epic)
+}
+
 fn announced_file() -> PathBuf {
     stores::cache_dir().join("free-announced.json")
 }
@@ -275,10 +313,10 @@ fn announced_key(g: &FreeGame) -> String {
     format!("{}:{}:{}", g.store, g.title, g.until.unwrap_or(0))
 }
 
-/// Whether a free-now game the account doesn't have hasn't been announced yet (nothing marked).
+/// Whether a game to claim hasn't been announced yet (nothing marked).
 pub fn any_not_announced(games: &[FreeGame], epic: &crate::stores::epic::OwnedItems) -> bool {
     let seen: Vec<String> = fs::read_to_string(announced_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    games.iter().any(|g| g.from.is_none() && !owned(g, epic) && !seen.contains(&announced_key(g)))
+    games.iter().any(|g| to_claim(g, epic) && !seen.contains(&announced_key(g)))
 }
 
 /// The daily look for new free games: a systemd user timer running `lobby free --notify` at
@@ -338,13 +376,13 @@ pub fn daily_on() -> bool {
     !daily_off()
 }
 
-/// The free-now games not owned that weren't announced before (remembered in
+/// The games to claim that weren't announced before (remembered in
 /// ~/.cache/lobby/free-announced.json), for a notification.
 pub fn not_announced(games: &[FreeGame], epic: &crate::stores::epic::OwnedItems) -> Vec<FreeGame> {
     let file = announced_file();
     let mut seen: Vec<String> = fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let key = announced_key;
-    let new: Vec<FreeGame> = games.iter().filter(|g| g.from.is_none() && !owned(g, epic) && !seen.contains(&key(g))).cloned().collect();
+    let new: Vec<FreeGame> = games.iter().filter(|g| to_claim(g, epic) && !seen.contains(&key(g))).cloned().collect();
     seen.extend(new.iter().map(key));
     let _ = fs::write(&file, serde_json::to_string(&seen).unwrap());
     new

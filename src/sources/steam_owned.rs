@@ -6,43 +6,97 @@
 //!   (protobuf) XOR-ed with Valve's random stream seeded with the account id.
 //! - Each license's apps: appcache/packageinfo.vdf (binary key-values, one block per package).
 //! - Each app's name and type: appcache/appinfo.vdf (binary key-values, key names in a table at
-//!   the end since format 29). Only type "game": not DLC, tools, demos, soundtracks.
+//!   the end since format 29), or since December 2026 the same split over 256 files in
+//!   appcache/appinfo (format 30). Only type "game": not DLC, tools, demos, soundtracks.
+//!
+//! Steam changes these without notice: when nothing can be read, the list as last read is used
+//! (`saved`), as an empty one took every Steam game not installed out of the library.
 
 use super::steam::{library_art, played, roots};
 use super::Home;
 use crate::library::{Entry, Key, Kind, Source};
 use gamefix::vdf;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
 /// Steam ids of individual accounts are this plus the account id.
 const STEAM_ID_BASE: u64 = 76561197960265728;
 
+/// A game the account owns.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Owned {
+    appid: u32,
+    name: String,
+    online_only: bool,
+    /// When it came to the account (Unix).
+    since: Option<u64>,
+}
+
+/// The games last read, and whose they are: (accounts, games).
+type Saved = (Vec<u32>, Vec<Owned>);
+
 pub fn games(home: &Home) -> Vec<Entry> {
     let mut entries: Vec<Entry> = Vec::new();
     for root in roots(home) {
-        let packages: BTreeSet<u32> = accounts(&root).iter().flat_map(|a| licenses(&root, *a)).collect();
-        if packages.is_empty() {
-            continue;
-        }
-        let pairs = package_apps(&fs::read(root.join("appcache/packageinfo.vdf")).unwrap_or_default(), &packages);
-        let apps: BTreeSet<u32> = pairs.iter().map(|(_, a)| *a).collect();
         let played = played(&root);
-        for (appid, name, online_only) in app_games(&fs::read(root.join("appcache/appinfo.vdf")).unwrap_or_default(), &apps) {
-            if entries.iter().any(|e| e.keys.contains(&Key::SteamApp(appid))) {
+        for g in owned(&root) {
+            if entries.iter().any(|e| e.keys.contains(&Key::SteamApp(g.appid))) {
                 continue;
             }
-            let mut e = Entry::new(Source::Steam, name);
+            let mut e = Entry::new(Source::Steam, g.name);
             e.kind = Kind::Owned;
-            e.keys.push(Key::SteamApp(appid));
-            e.cover = Some(library_art(&root, appid));
-            e.online_only = online_only;
-            (e.last_played, e.playtime) = played.get(&appid).copied().unwrap_or_default();
+            e.keys.push(Key::SteamApp(g.appid));
+            e.cover = Some(library_art(&root, g.appid));
+            e.online_only = g.online_only;
+            e.since = g.since;
+            (e.last_played, e.playtime) = played.get(&g.appid).copied().unwrap_or_default();
             entries.push(e);
         }
     }
     entries
+}
+
+/// What the accounts of one Steam folder own, or what they did when it could last be read.
+fn owned(root: &Path) -> Vec<Owned> {
+    let accounts = accounts(root);
+    if accounts.is_empty() {
+        return Vec::new();
+    }
+    let file = crate::stores::cache_dir().join(format!("owned-steam-{}.json", &crate::sha256_hex(root.as_os_str().as_encoded_bytes())[..8]));
+    let before: Option<Saved> = fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok());
+    let now = (accounts.clone(), read(root, &accounts));
+    if now.1.is_empty() {
+        let saved = before.filter(|(whose, _)| *whose == accounts).map(|(_, games)| games).unwrap_or_default();
+        crate::log::line(&format!("Steam account's games: none could be read from Steam's files, {} as last read", saved.len()));
+        return saved;
+    }
+    if before.as_ref() != Some(&now) {
+        let _ = fs::create_dir_all(crate::stores::cache_dir());
+        let _ = serde_json::to_string(&now).map(|t| fs::write(&file, t));
+    }
+    now.1
+}
+
+fn read(root: &Path, accounts: &[u32]) -> Vec<Owned> {
+    let packages: BTreeMap<u32, u64> = accounts.iter().flat_map(|a| licenses(root, *a)).collect();
+    let pairs = package_apps(&fs::read(root.join("appcache/packageinfo.vdf")).unwrap_or_default(), &packages.keys().copied().collect());
+    // In several packages: since the first of them.
+    let mut apps: BTreeMap<u32, Option<u64>> = BTreeMap::new();
+    for (package, app) in pairs {
+        let since = packages.get(&package).copied().filter(|&t| t > 0);
+        let first = apps.entry(app).or_default();
+        *first = [*first, since].into_iter().flatten().min();
+    }
+    let wanted: BTreeSet<u32> = apps.keys().copied().collect();
+    // Split up, or the one file Steam had before (it removes that when it splits it).
+    let mut files: Vec<_> = fs::read_dir(root.join("appcache/appinfo")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "vdf")).collect();
+    files.sort();
+    let mut found: Vec<_> = files.iter().flat_map(|f| app_games(&fs::read(f).unwrap_or_default(), &wanted)).collect();
+    if found.is_empty() {
+        found = app_games(&fs::read(root.join("appcache/appinfo.vdf")).unwrap_or_default(), &wanted);
+    }
+    found.into_iter().map(|(appid, name, online_only)| Owned { appid, name, online_only, since: apps.get(&appid).copied().flatten() }).collect()
 }
 
 /// The Steam app's account whose games these are (its profile name), and how many games it
@@ -87,8 +141,9 @@ fn accounts(root: &Path) -> Vec<u32> {
     }
 }
 
-/// The packages an account holds a working license for (not expired, cancelled or pending).
-fn licenses(root: &Path, account: u32) -> Vec<u32> {
+/// The packages an account holds a working license for (not expired, cancelled or pending), and
+/// since when.
+fn licenses(root: &Path, account: u32) -> Vec<(u32, u64)> {
     let Ok(data) = fs::read(root.join(format!("userdata/{account}/config/licensecache"))) else { return Vec::new() };
     decode_licenses(&unscramble(&data, account))
 }
@@ -102,7 +157,7 @@ fn unscramble(data: &[u8], account: u32) -> Vec<u8> {
 /// by Steam, or for fraud, not activated (ELicenseFlags).
 const NOT_HELD: u64 = 0x4 | 0x8 | 0x10 | 0x20 | 0x400 | 0x800;
 
-fn decode_licenses(list: &[u8]) -> Vec<u32> {
+fn decode_licenses(list: &[u8]) -> Vec<(u32, u64)> {
     proto_fields(list)
         .into_iter()
         .filter_map(|(field, value)| if let (2, Proto::Bytes(license)) = (field, value) { Some(license) } else { None })
@@ -110,7 +165,7 @@ fn decode_licenses(list: &[u8]) -> Vec<u32> {
             let fields = proto_fields(license);
             let int = |n: u64| fields.iter().find_map(|(f, v)| if let (true, Proto::Int(i)) = (*f == n, v) { Some(*i) } else { None });
             let package = int(1)?;
-            (int(7).unwrap_or(0) & NOT_HELD == 0).then_some(package as u32)
+            (int(7).unwrap_or(0) & NOT_HELD == 0).then_some((package as u32, int(2).unwrap_or(0)))
         })
         .collect()
 }
@@ -322,7 +377,6 @@ fn package_apps(b: &[u8], wanted: &BTreeSet<u32>) -> Vec<(u32, u32)> {
     apps
 }
 
-/// Name of each wanted app that's a game, from appinfo.vdf (formats 27-29).
 /// Steam's store categories: 2 Single-player; 1 Multi-player, 20 MMO, 36 Online PvP, 38 Online
 /// Co-op (Ferret's helper/src/steam.rs reads them the same way).
 const SINGLE_PLAYER: &str = "category_2";
@@ -336,10 +390,14 @@ fn online_only(common: Option<&Kv>) -> bool {
     has(MMO) || (MULTIPLAYER.iter().any(|m| has(m)) && !has(SINGLE_PLAYER))
 }
 
-/// The games among `wanted`: app id, name, and whether it's online only.
+/// The games among `wanted` in an appinfo file (formats 27-30): app id, name, and whether it's
+/// online only.
 fn app_games(b: &[u8], wanted: &BTreeSet<u32>) -> Vec<(u32, String, bool)> {
     let mut r = Reader { b, i: 0 };
     let Some(magic) = r.u32() else { return Vec::new() };
+    if magic == 0x0756_442A {
+        return split_app_games(b, wanted).unwrap_or_default();
+    }
     if !(0x0756_4427..=0x0756_4429).contains(&magic) || r.u32().is_none() {
         return Vec::new();
     }
@@ -359,19 +417,48 @@ fn app_games(b: &[u8], wanted: &BTreeSet<u32>) -> Vec<(u32, String, bool)> {
             // Info state, last updated, token, SHA-1, change number, then (28+) the binary's SHA-1.
             let header = 4 + 4 + 8 + 20 + 4 + if magic >= 0x0756_4428 { 20 } else { 0 };
             r.i += header;
-            if let Some(info) = r.kv(strings.as_deref(), 0) {
-                let common = info.path(&["appinfo", "common"]);
-                let field = |k: &str| common.and_then(|c| c.get(k)).and_then(Kv::str);
-                if field("type").is_some_and(|t| t.eq_ignore_ascii_case("game")) {
-                    if let Some(name) = field("name") {
-                        games.push((appid, name.to_string(), online_only(common)));
-                    }
-                }
-            }
+            games.extend(r.kv(strings.as_deref(), 0).and_then(|info| game(appid, &info)));
         }
         r.i = next;
     }
     games
+}
+
+/// An app's id, name and whether it's online only, if it's a game.
+fn game(appid: u32, info: &Kv) -> Option<(u32, String, bool)> {
+    let common = info.path(&["appinfo", "common"]);
+    let field = |k: &str| common.and_then(|c| c.get(k)).and_then(Kv::str);
+    field("type").filter(|t| t.eq_ignore_ascii_case("game"))?;
+    Some((appid, field("name")?.to_string(), online_only(common)))
+}
+
+/// `app_games` for one of format 30's files. A header of eleven numbers (4 bytes each): the
+/// format, the universe, which file of how many this is, how many apps, the size of their list,
+/// how many key names, the size of those, the size of the data, two checksums. Then the list
+/// (per app its id, where its data starts and how long it is, then 68 bytes not needed here), the
+/// key names, and each app's data: a SHA-1 and its key-values. Apps aren't in the file their id
+/// would suggest, so every file is read.
+fn split_app_games(b: &[u8], wanted: &BTreeSet<u32>) -> Option<Vec<(u32, String, bool)>> {
+    const HEADER: usize = 11 * 4;
+    let mut r = Reader { b, i: 4 * 4 };
+    let mut number = || r.u32().and_then(|n| usize::try_from(n).ok());
+    let (apps, list, names, names_size) = (number()?, number()?, number()?, number()?);
+    let names_at = HEADER.checked_add(list)?;
+    let data_at = names_at.checked_add(names_size)?;
+    let mut t = Reader { b: b.get(..data_at)?, i: names_at };
+    let strings: Vec<String> = (0..names).map_while(|_| t.cstr()).collect();
+    let each = list.checked_div(apps).filter(|e| *e >= 12)?;
+    let mut games = Vec::new();
+    for n in 0..apps {
+        let mut r = Reader { b, i: HEADER + n * each };
+        let (appid, start, size) = (r.u32()?, r.u32()? as usize, r.u32()? as usize);
+        if wanted.contains(&appid) {
+            let at = data_at.checked_add(start)?;
+            let Some(data) = at.checked_add(size).and_then(|end| b.get(at..end)) else { continue };
+            games.extend(Reader { b: data, i: 20 }.kv(Some(&strings), 0).and_then(|info| game(appid, &info)));
+        }
+    }
+    Some(games)
 }
 
 #[cfg(test)]
@@ -401,7 +488,7 @@ mod tests {
         }
         let scrambled = unscramble(&list, 12345678);
         assert_eq!(&scrambled[..6], &[113, 51, 76, 43, 71, 129]);
-        assert_eq!(decode_licenses(&unscramble(&scrambled, 12345678)), vec![21357]);
+        assert_eq!(decode_licenses(&unscramble(&scrambled, 12345678)), vec![(21357, 0)]);
     }
 
     #[test]
@@ -460,11 +547,36 @@ mod tests {
         }
         assert_eq!(app_games(&a, &BTreeSet::from([10, 80])), vec![(10, "Counter-Strike".to_string(), false)]);
 
+        // appinfo 30, one of the 256 files: the same two apps.
+        let names: Vec<u8> = table.iter().flat_map(|t| format!("{t}\0").into_bytes()).collect();
+        let (mut list, mut data) = (Vec::new(), Vec::new());
+        for (id, name, kind) in [(10u32, "Counter-Strike", "Game"), (80, "Some Tool", "Tool")] {
+            let mut body = vec![0u8; 20];
+            for (kind, key, text) in [(0u8, 0u32, None), (0, 1, None), (1, 2, Some(name)), (1, 3, Some(kind))] {
+                body.push(kind);
+                body.extend(key.to_le_bytes());
+                body.extend(text.map(|t| format!("{t}\0").into_bytes()).unwrap_or_default());
+            }
+            body.extend([8, 8, 8]);
+            for n in [id, data.len() as u32, body.len() as u32] {
+                list.extend(n.to_le_bytes());
+            }
+            list.extend([0u8; 68]);
+            data.extend(body);
+        }
+        let mut split = Vec::new();
+        for n in [0x0756_442A, 1, 0, 256, 2, list.len() as u32, table.len() as u32, names.len() as u32, data.len() as u32, 0, 0] {
+            split.extend(n.to_le_bytes());
+        }
+        split.extend([list, names, data].concat());
+        assert_eq!(app_games(&split, &BTreeSet::from([10, 80])), vec![(10, "Counter-Strike".to_string(), false)]);
+        assert_eq!(app_games(&split, &BTreeSet::from([80])), vec![]);
+
         // A Steam update that changes the files must never crash a scan: cut short anywhere,
         // any byte changed, or the license cache scrambled another way, they read as less or
         // nothing.
         let all = BTreeSet::from([7, 8, 10, 80]);
-        for file in [&p, &a] {
+        for file in [&p, &a, &split] {
             for cut in 0..file.len() {
                 package_apps(&file[..cut], &all);
                 app_games(&file[..cut], &all);

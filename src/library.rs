@@ -245,9 +245,10 @@ pub struct Game {
 
 impl Game {
     /// When it came to this computer: the earliest its launchers or its folder's creation say,
-    /// else when Lobby first saw it (Unix time).
+    /// else when Lobby first saw it (Unix time). Not installed: when it came to the account.
     pub fn since(&self) -> u64 {
-        self.entries.iter().filter_map(|e| e.since).chain(Some(self.added).filter(|&a| a > 0)).min().unwrap_or(0)
+        let here = self.entries.iter().any(|e| e.kind != Kind::Owned);
+        self.entries.iter().filter(|e| !here || e.kind != Kind::Owned).filter_map(|e| e.since).chain(Some(self.added).filter(|&a| a > 0)).min().unwrap_or(0)
     }
 
     /// A demo or prologue: its store says so, or its name.

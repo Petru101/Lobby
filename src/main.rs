@@ -1175,7 +1175,7 @@ fn free_games() -> Result<(), String> {
     let games = free::list()?;
     let epic = stores::epic::owned_items();
     for g in &games {
-        let state = if g.from.is_some() { "" } else if free::owned(g, &epic) { "  (in your library)" } else { "  (not claimed)" };
+        let state = if g.from.is_some() { "" } else if free::owned(g, &epic) { "  (in your library)" } else if free::dismissed(g) { "  (dismissed)" } else { "  (not claimed)" };
         println!("{}: {}, {}{state}", g.store, g.title, free::when(g));
     }
     Ok(())
