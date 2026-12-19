@@ -21,6 +21,11 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+/// The game page's button for a store's newer version.
+const UPDATE: &str = "Update";
+/// Said over a game while it's uninstalled.
+const UNINSTALLING: &str = "Uninstalling…";
+
 const APP_ID: &str = "io.github.Petru101.Lobby";
 
 thread_local! {
@@ -520,6 +525,19 @@ struct Ui {
     steam_watch: RefCell<HashMap<std::path::PathBuf, gio::FileMonitor>>,
     steam_installed: RefCell<std::collections::BTreeSet<u32>>,
     steam_looking: Cell<bool>,
+    /// How many scans have started.
+    scans: Cell<u32>,
+    /// Games uninstalled, each with `scans` then: a scan begun before may still list it, and
+    /// brought its card back.
+    uninstalled: RefCell<HashMap<String, u32>>,
+    /// Downloads being deleted (None), or deleted, with `scans` then, for the same reason.
+    deleting: RefCell<HashMap<std::path::PathBuf, Option<u32>>>,
+    /// The game page open now, and what on it follows the work on its game
+    /// (`show_page_state`): buttons, with their own words and whether they work when nothing
+    /// runs, and its downloads' rows with their Delete button.
+    open_page: RefCell<Option<(String, glib::WeakRef<adw::Dialog>)>>,
+    page_buttons: RefCell<Vec<(String, glib::WeakRef<gtk::Button>, &'static str, bool)>>,
+    download_rows: RefCell<Vec<(crate::leftovers::Leftover, glib::WeakRef<adw::ActionRow>, glib::WeakRef<gtk::Button>)>>,
 }
 
 fn build(app: &adw::Application) {
@@ -677,7 +695,7 @@ fn build(app: &adw::Application) {
     toasts.set_child(Some(&toolbar));
     window.set_content(Some(&toasts));
 
-    let ui = Rc::new(Ui { window: window.clone(), count, toasts, stack, flow: flow.clone(), search: search.clone(), rescan_button: rescan_button.clone(), lib: RefCell::new(Library::load().unwrap_or_default()), sort_keys: RefCell::default(), fills: Cell::new(0), later: RefCell::default(), cards: RefCell::default(), recent_cards: RefCell::default(), recent_order: RefCell::default(), busy_asked: Cell::new(false), busy_turn: Cell::new(0), page: Cell::new(Page::Installed), origin: Cell::new(Origin::All), leftovers: RefCell::default(), leftover_banner: leftover_banner.clone(), closed: RefCell::default(), closed_banner: closed_banner.clone(), read_only_banner: read_only_banner.clone(), online_warnings: RefCell::default(), failures_seen: Cell::new(crate::store::now()), opened: crate::store::now(), steam_shown: RefCell::default(), steam_log: Cell::new((0, 0)), offer_leftover: RefCell::default(), pages: RefCell::default(), pad_return: RefCell::default(), pad_closing: Cell::new(false), pad_pending: Cell::new(None), origins: RefCell::default(), sort: Cell::new(Sort::load()), facts: RefCell::default(), values: RefCell::default(), recent: recent.clone(), recent_box: recent_box.clone(), recent_shown: RefCell::default(), measuring: Cell::new(false), show: Cell::new(Show::load()), running: RefCell::default(), run_widgets: RefCell::default(), looking_for_running: Cell::new(false), scanning: Cell::new(false), scan_again: Cell::new(false), refreshing_stores: Cell::new(false), free_button: free_button.clone(), installing: RefCell::default(), bars: RefCell::default(), just_installed: RefCell::default(), downloading: RefCell::default(), looking_for_downloads: Cell::new(false), asked_apparmor: Cell::new(false), steam_watch: RefCell::default(), steam_installed: RefCell::default(), steam_looking: Cell::new(false), busy, busy_label, busy_spinner });
+    let ui = Rc::new(Ui { window: window.clone(), count, toasts, stack, flow: flow.clone(), search: search.clone(), rescan_button: rescan_button.clone(), lib: RefCell::new(Library::load().unwrap_or_default()), sort_keys: RefCell::default(), fills: Cell::new(0), later: RefCell::default(), cards: RefCell::default(), recent_cards: RefCell::default(), recent_order: RefCell::default(), busy_asked: Cell::new(false), busy_turn: Cell::new(0), page: Cell::new(Page::Installed), origin: Cell::new(Origin::All), leftovers: RefCell::default(), leftover_banner: leftover_banner.clone(), closed: RefCell::default(), closed_banner: closed_banner.clone(), read_only_banner: read_only_banner.clone(), online_warnings: RefCell::default(), failures_seen: Cell::new(crate::store::now()), opened: crate::store::now(), steam_shown: RefCell::default(), steam_log: Cell::new((0, 0)), offer_leftover: RefCell::default(), pages: RefCell::default(), pad_return: RefCell::default(), pad_closing: Cell::new(false), pad_pending: Cell::new(None), origins: RefCell::default(), sort: Cell::new(Sort::load()), facts: RefCell::default(), values: RefCell::default(), recent: recent.clone(), recent_box: recent_box.clone(), recent_shown: RefCell::default(), measuring: Cell::new(false), show: Cell::new(Show::load()), running: RefCell::default(), run_widgets: RefCell::default(), looking_for_running: Cell::new(false), scanning: Cell::new(false), scan_again: Cell::new(false), refreshing_stores: Cell::new(false), free_button: free_button.clone(), installing: RefCell::default(), bars: RefCell::default(), just_installed: RefCell::default(), downloading: RefCell::default(), looking_for_downloads: Cell::new(false), asked_apparmor: Cell::new(false), steam_watch: RefCell::default(), steam_installed: RefCell::default(), steam_looking: Cell::new(false), scans: Cell::new(0), uninstalled: RefCell::default(), deleting: RefCell::default(), open_page: RefCell::default(), page_buttons: RefCell::default(), download_rows: RefCell::default(), busy, busy_label, busy_spinner });
 
     let mut group: Option<gtk::ToggleButton> = None;
     for (page, name, label, tip) in Page::ALL {
@@ -952,6 +970,18 @@ fn build(app: &adw::Application) {
     }
 }
 
+/// LOBBY_SNAPSHOT_SLOW=scan=<ms>,uninstall=<ms>,delete=<ms>: a checking run's slow drive. Off the
+/// window's thread only.
+fn slow_for_checking(what: &str) {
+    if std::env::var_os("LOBBY_SNAPSHOT").is_none() {
+        return;
+    }
+    let slow = std::env::var("LOBBY_SNAPSHOT_SLOW").unwrap_or_default();
+    if let Some(ms) = slow.split(',').filter_map(|s| s.split_once('=')).find(|(w, _)| *w == what).and_then(|(_, ms)| ms.parse().ok()) {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+}
+
 /// For checking how the window looks without a screenshot of the desktop: with
 /// LOBBY_SNAPSHOT=<file.png> the window renders itself into that file once the scan is done
 /// and covers have had time to load (LOBBY_SNAPSHOT_DETAILS=<game id> opens that game's page
@@ -1158,6 +1188,9 @@ fn snapshot_for_checking(ui: &Rc<Ui>) {
             }
             glib::timeout_future(std::time::Duration::from_secs(1)).await;
             eprintln!("press: the header says {:?}", u.free_button.label().unwrap_or_default());
+        }
+        if let Ok(script) = std::env::var("LOBBY_SNAPSHOT_DO") {
+            u.do_for_checking(&script).await;
         }
         if std::env::var_os("LOBBY_SNAPSHOT_REFRESH").is_some() {
             u.rescan_button.emit_clicked();
@@ -1593,6 +1626,70 @@ impl Ui {
         self.look_for_running();
         if self.sort.get() == Sort::Size {
             self.measure();
+        }
+    }
+
+    /// LOBBY_SNAPSHOT_DO=<ms> <what> <game id>;...: does each at its time (uninstall, delete its
+    /// download, favourite, page: opens its page, close: closes it), as if confirmed, and says
+    /// whenever what those games' cards and the page show changes. With LOBBY_SNAPSHOT_SLOW
+    /// (`slow_for_checking`), for what a slow drive or a long scan leaves on screen. Only in a
+    /// home of its own (run/leaving-test.sh): it really deletes.
+    async fn do_for_checking(self: &Rc<Self>, script: &str) {
+        let steps: Vec<(u64, &str, &str)> = script.split(';').filter_map(|s| { let mut w = s.split_whitespace(); Some((w.next()?.parse().ok()?, w.next()?, w.next()?)) }).collect();
+        let mut ids: Vec<&str> = steps.iter().map(|(_, _, id)| *id).collect();
+        ids.sort();
+        ids.dedup();
+        let end = steps.iter().map(|(t, ..)| *t).max().unwrap_or(0) + 8000;
+        let (start, mut next, mut before, mut page) = (std::time::Instant::now(), 0, String::new(), None::<adw::Dialog>);
+        loop {
+            let at = start.elapsed().as_millis() as u64;
+            while let Some((_, what, id)) = steps.get(next).filter(|(t, ..)| *t <= at) {
+                eprintln!("do: {at:>5} ms: {what} {id}");
+                match *what {
+                    "uninstall" => self.uninstall(id, false),
+                    "delete" => {
+                        let chosen: Vec<_> = self.leftovers.borrow().iter().filter(|l| l.id == *id).cloned().collect();
+                        if chosen.is_empty() { eprintln!("do: no download offered") } else { self.delete_leftovers(chosen) }
+                    }
+                    "favourite" => self.mark(id, |g| g.favourite = !g.favourite),
+                    "page" => page = self.details(id),
+                    "close" => { if let Some(p) = page.take() { p.force_close(); } }
+                    _ => eprintln!("do: what's {what}?"),
+                }
+                next += 1;
+            }
+            let mut now = String::new();
+            for id in &ids {
+                let shown = self.cards.borrow().get(*id).is_some_and(|(_, c)| c.is_child_visible());
+                let bar = self.bars.borrow().iter().find(|(i, _)| i == id).and_then(|(_, b)| b.text()).unwrap_or_default();
+                now += &format!("{id}: {}{}  ", if shown { "shown" } else { "-" }, if shown && !bar.is_empty() { format!(" ({bar})") } else { String::new() });
+            }
+            if let Some(p) = page.as_ref().filter(|p| p.is_mapped()) {
+                let mut buttons = Vec::new();
+                fn look(w: &gtk::Widget, buttons: &mut Vec<String>) {
+                    if let Some(b) = w.downcast_ref::<gtk::Button>().filter(|b| b.is_mapped()) {
+                        if let Some(l) = b.label().filter(|l| ["Play", "Move", "Uninstall", "Delet", "Updat"].iter().any(|w| l.starts_with(w))) {
+                            buttons.push(format!("[{l}]{}", if b.is_sensitive() { "" } else { " off" }));
+                        }
+                    }
+                    let mut child = w.first_child();
+                    while let Some(c) = child {
+                        look(&c, buttons);
+                        child = c.next_sibling();
+                    }
+                }
+                look(p.upcast_ref(), &mut buttons);
+                now += &format!("page: {}  ", buttons.join(" "));
+            }
+            now += &format!("downloads to clean up: {}", self.leftovers.borrow().len());
+            if now != before {
+                eprintln!("do: {at:>5} ms: {now}");
+                before = now;
+            }
+            if at > end && !self.scanning.get() && self.installing.borrow().is_empty() {
+                break;
+            }
+            glib::timeout_future(std::time::Duration::from_millis(40)).await;
         }
     }
 
@@ -2041,6 +2138,8 @@ impl Ui {
             let Some(button) = button.upgrade() else { continue };
             match (page, on) {
                 (true, true) => button.set_label("Stop"),
+                // "Uninstalling…" stays (`show_page_state`).
+                (true, false) if self.is_installing(id) || self.uninstalled.borrow().contains_key(id) => {}
                 (true, false) => button.set_label("Play"),
                 (false, true) => button.set_icon_name("media-playback-stop-symbolic"),
                 (false, false) => button.set_icon_name("media-playback-start-symbolic"),
@@ -2198,7 +2297,8 @@ impl Ui {
         let u = self.clone();
         glib::spawn_future_local(async move {
             let all = games.clone();
-            let found = gio::spawn_blocking(move || crate::log::timed("leftovers", || crate::leftovers::find(&games))).await.unwrap_or_default();
+            let mut found = gio::spawn_blocking(move || crate::log::timed("leftovers", || crate::leftovers::find(&games))).await.unwrap_or_default();
+            found.retain(|l| !matches!(u.deleting.borrow().get(&l.path), Some(Some(_))) && !u.uninstalled.borrow().contains_key(&l.id));
             u.leftovers.replace(found);
             let saved = all.clone();
             let closed = gio::spawn_blocking(move || crate::log::timed("closed drives", || crate::drives::closed_with_games(&saved))).await.unwrap_or_default();
@@ -2216,7 +2316,7 @@ impl Ui {
             gio::spawn_blocking(move || crate::log::timed("save backups", || crate::backups::catch_up(&saved)));
             u.show_leftover_banner();
             let Some(id) = u.offer_leftover.take() else { return };
-            let mine: Vec<_> = u.leftovers.borrow().iter().filter(|l| l.id == id).cloned().collect();
+            let mine: Vec<_> = u.leftovers.borrow().iter().filter(|l| l.id == id && !u.is_deleting(l)).cloned().collect();
             if let Some(first) = mine.first() {
                 let file = first.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let toast = adw::Toast::builder().title(format!("{} is installed. Its download, {file}, is still there.", first.name)).button_label("Delete…").timeout(12).build();
@@ -2268,7 +2368,7 @@ impl Ui {
     }
 
     fn show_leftover_banner(&self) {
-        let found = self.leftovers.borrow();
+        let found: Vec<_> = self.leftovers.borrow().iter().filter(|l| !self.is_deleting(l)).cloned().collect();
         let bytes: u64 = found.iter().map(|l| l.bytes).sum();
         self.leftover_banner.set_title(&format!("{} {} of installed games take {}", found.len(), if found.len() == 1 { "download" } else { "downloads" }, crate::windows_saves::size_text(bytes)));
         self.leftover_banner.set_revealed(self.page.get() == Page::Downloads && !found.is_empty() && self.search.text().is_empty());
@@ -2299,6 +2399,10 @@ impl Ui {
         };
         for l in found {
             let file = l.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if self.is_deleting(&l) {
+                group.add(&adw::ActionRow::builder().title(&l.name).subtitle(format!("{file} · Deleting…")).subtitle_lines(0).use_markup(false).sensitive(false).build());
+                continue;
+            }
             let gone_for_good = if l.trash { "" } else { " · no Trash" };
             let row = adw::ActionRow::builder().title(&l.name).subtitle(format!("{file} · {} · {}{gone_for_good}", crate::windows_saves::size_text(l.bytes), l.again.describe())).subtitle_lines(0).use_markup(false).build();
             let check = gtk::CheckButton::builder().active(l.again != Again::Unknown).valign(gtk::Align::Center).build();
@@ -2336,7 +2440,8 @@ impl Ui {
 
     /// Asks, saying what's deleted for good (drives without a Trash), then deletes and looks
     /// again.
-    fn confirm_delete_leftovers(self: &Rc<Self>, chosen: Vec<crate::leftovers::Leftover>) {
+    fn confirm_delete_leftovers(self: &Rc<Self>, mut chosen: Vec<crate::leftovers::Leftover>) {
+        chosen.retain(|l| !self.is_deleting(l));
         if chosen.is_empty() {
             return;
         }
@@ -2363,23 +2468,118 @@ impl Ui {
             if response != "delete" {
                 return;
             }
-            let (u, chosen) = (u.clone(), chosen.clone());
-            glib::spawn_future_local(async move {
-                let errors = gio::spawn_blocking(move || {
-                    let games = Library::load().map(|l| l.games).unwrap_or_default();
-                    chosen.iter().filter_map(|l| crate::leftovers::delete(&l.path, &games).err()).collect::<Vec<_>>()
-                })
-                .await
-                .unwrap_or_else(|_| vec!["It stopped with an error.".into()]);
-                if errors.is_empty() {
-                    u.toast(&format!("{} freed.", crate::windows_saves::size_text(bytes)));
-                } else {
-                    u.alert("Some downloads couldn't be deleted", &errors.join("\n"));
-                }
-                u.rescan();
-            });
+            u.delete_leftovers(chosen.clone());
         });
         dialog.present(Some(&self.window));
+    }
+
+    fn is_deleting(&self, l: &crate::leftovers::Leftover) -> bool {
+        self.deleting.borrow().contains_key(&l.path)
+    }
+
+    /// Deletes them one after another. Each is said to be going from now on, in place of its
+    /// Delete button, and is off every list the moment it's gone, not after the next scan.
+    fn delete_leftovers(self: &Rc<Self>, mut chosen: Vec<crate::leftovers::Leftover>) {
+        chosen.retain(|l| !self.is_deleting(l));
+        if chosen.is_empty() {
+            return;
+        }
+        self.deleting.borrow_mut().extend(chosen.iter().map(|l| (l.path.clone(), None)));
+        self.show_page_state();
+        self.show_leftover_banner();
+        let u = self.clone();
+        glib::spawn_future_local(async move {
+            // Still a download of an installed game: looked at again now.
+            let still = gio::spawn_blocking(|| crate::leftovers::find(&Library::load().map(|l| l.games).unwrap_or_default())).await.unwrap_or_default();
+            let (mut freed, mut errors) = (0, Vec::new());
+            for l in chosen {
+                let (path, now) = (l.path.clone(), still.iter().find(|s| s.path == l.path).cloned());
+                let deleted = gio::spawn_blocking(move || {
+                    slow_for_checking("delete");
+                    match now {
+                        _ if !path.exists() => Ok(()),
+                        Some(l) => crate::leftovers::remove(&l, l.trash).map(|_| ()),
+                        None => Err(format!("{} isn't a download of an installed game any more.", path.display())),
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| Err(format!("{}: it stopped with an error.", l.path.display())));
+                match deleted {
+                    Ok(()) => {
+                        freed += l.bytes;
+                        u.deleting.borrow_mut().insert(l.path.clone(), Some(u.scans.get()));
+                        u.leftovers.borrow_mut().retain(|o| o.path != l.path);
+                    }
+                    Err(e) => {
+                        u.deleting.borrow_mut().remove(&l.path);
+                        errors.push(e);
+                    }
+                }
+                u.show_page_state();
+                u.show_leftover_banner();
+            }
+            if errors.is_empty() {
+                u.toast(&format!("{} freed.", crate::windows_saves::size_text(freed)));
+            } else {
+                u.alert("Some downloads couldn't be deleted", &errors.join("\n"));
+            }
+            u.rescan();
+        });
+    }
+
+    /// Games that are uninstalled: out of the window now and for good, whatever the library is
+    /// read again from or a scan begun before still lists. The next scan shows what's left of
+    /// them (its download, a store's game as not installed).
+    fn went(self: &Rc<Self>, ids: &[String]) {
+        self.uninstalled.borrow_mut().extend(ids.iter().map(|id| (id.clone(), self.scans.get())));
+        let saved = self.change_lib(|lib| {
+            for id in ids {
+                if let Some(g) = lib.get_mut(id) {
+                    g.gone = true;
+                }
+            }
+        });
+        if let Err(e) = saved {
+            crate::log::line(&format!("couldn't save the library: {e}"));
+        }
+        self.leftovers.borrow_mut().retain(|l| !ids.contains(&l.id));
+        let page = self.open_page.borrow().as_ref().filter(|(id, _)| ids.contains(id)).and_then(|(_, p)| p.upgrade());
+        if let Some(page) = page {
+            page.force_close();
+        }
+        self.fill();
+    }
+
+    /// The open game page as the work on its game is now: "Uninstalling…" (or what runs) in
+    /// place of what can't be pressed meanwhile, "Deleting…" in place of Delete, and a deleted
+    /// download's row gone.
+    fn show_page_state(&self) {
+        self.page_buttons.borrow_mut().retain(|(_, b, ..)| b.upgrade().is_some());
+        for (id, button, label, works) in self.page_buttons.borrow().iter() {
+            let Some(button) = button.upgrade() else { continue };
+            let busy = self.installing.borrow().iter().find(|(i, ..)| i == id).map(|(_, _, what)| *what);
+            // What runs, on Play and on the button that started it; the others only go grey.
+            let says = busy.filter(|what| ["Play", "Install"].contains(label) || what.trim_end_matches("ing…").starts_with(label.trim_end_matches(['…', 'e'])));
+            button.set_label(says.unwrap_or(label));
+            button.set_sensitive(busy.is_none() && *works);
+            if *label == UPDATE && busy.is_none() {
+                button.set_visible(self.game(id).is_some_and(|g| g.update().is_some()));
+            }
+        }
+        self.download_rows.borrow_mut().retain(|(_, r, _)| r.upgrade().is_some());
+        for (l, row, button) in self.download_rows.borrow().iter() {
+            let (Some(row), Some(button)) = (row.upgrade(), button.upgrade()) else { continue };
+            let state = self.deleting.borrow().get(&l.path).copied();
+            row.set_visible(!matches!(state, Some(Some(_))) && l.path.exists());
+            button.set_label(if state.is_some() { "Deleting…" } else { "Delete…" });
+            // Not while its game goes: it would be the only copy.
+            button.set_sensitive(state.is_none() && !self.is_installing(&l.id));
+        }
+        self.show_running();
+    }
+
+    fn page_button(&self, id: &str, button: &gtk::Button, label: &'static str) {
+        self.page_buttons.borrow_mut().push((id.to_string(), button.downgrade(), label, button.is_sensitive()));
     }
 
     fn toast(&self, text: &str) {
@@ -2398,17 +2598,27 @@ impl Ui {
             return;
         }
         self.show_busy();
+        let scan = self.scans.get() + 1;
+        self.scans.set(scan);
         let u = self.clone();
         glib::spawn_future_local(async move {
             crate::log::line("scan starts");
-            let found = gio::spawn_blocking(|| crate::log::timed("scan", crate::find_games).map(|games| (games, crate::drives::closed_names()))).await;
+            let found = gio::spawn_blocking(|| crate::log::timed("scan", crate::find_games).map(|games| (games, crate::drives::closed_names())).inspect(|_| slow_for_checking("scan"))).await;
             u.scanning.set(false);
             u.show_busy();
             match found {
                 Ok(Ok((games, closed))) => {
+                    // What went after this scan began, it may have seen still there.
+                    u.uninstalled.borrow_mut().retain(|_, since| *since >= scan);
+                    u.deleting.borrow_mut().retain(|_, since| since.is_none_or(|s| s >= scan));
                     if let Err(e) = u.change_lib(|lib| crate::log::timed("scan: matching the saved library", || {
                         lib.update(games);
                         lib.forget_missing(&closed);
+                        for id in u.uninstalled.borrow().keys() {
+                            if let Some(g) = lib.get_mut(id) {
+                                g.gone = true;
+                            }
+                        }
                     })) {
                         u.toast(&format!("Couldn't save the library: {e}"));
                     }
@@ -2487,9 +2697,22 @@ impl Ui {
             glib::timeout_future_seconds(3).await;
             u.steam_looking.set(false);
             let now = gio::spawn_blocking(|| crate::sources::Home::find().map(|h| crate::sources::steam::installed_ids(&h))).await.ok().flatten();
-            if now.is_some_and(|now| now != *u.steam_installed.borrow()) {
-                u.rescan();
+            let Some(now) = now.filter(|now| *now != *u.steam_installed.borrow()) else { return };
+            // Uninstalled in Steam, with no other copy here: it goes now, not after the scan.
+            let removed: Vec<u32> = u.steam_installed.borrow().difference(&now).copied().collect();
+            let went: Vec<String> = u
+                .lib
+                .borrow()
+                .games
+                .iter()
+                .filter(|g| !g.gone && !u.is_installing(&g.id) && g.entries.iter().any(|e| e.source == Source::Steam && e.keys.iter().any(|k| matches!(k, Key::SteamApp(id) if removed.contains(id)))))
+                .filter(|g| matches!(crate::uninstall::parts(g).as_slice(), [(_, crate::uninstall::How::Steam(id))] if removed.contains(id)))
+                .map(|g| g.id.clone())
+                .collect();
+            if !went.is_empty() {
+                u.went(&went);
             }
+            u.rescan();
         });
     }
 
@@ -2734,6 +2957,7 @@ impl Ui {
                     }
                     u.move_game(&id);
                 });
+                self.page_button(&game.id, &button, "Move…");
                 row.add_suffix(&button);
             }
             Err(why) => row.set_subtitle(&why),
@@ -2744,6 +2968,7 @@ impl Ui {
             let gone_for_good = if l.trash { "" } else { " · its drive has no Trash: deleting is for good" };
             let row = adw::ActionRow::builder().title("Its download").subtitle(format!("{} · {} · {}{gone_for_good}", l.path.display(), crate::windows_saves::size_text(l.bytes), l.again.describe())).subtitle_lines(0).use_markup(false).build();
             let button = gtk::Button::builder().label("Delete…").valign(gtk::Align::Center).tooltip_text("The game stays installed").build();
+            let l_row = l.clone();
             let (u, l, page) = (self.clone(), l.clone(), page.clone());
             button.connect_clicked(move |_| {
                 if let Some(d) = page.borrow().as_ref() {
@@ -2751,6 +2976,7 @@ impl Ui {
                 }
                 u.confirm_delete_leftovers(vec![l.clone()]);
             });
+            self.download_rows.borrow_mut().push((l_row, row.downgrade(), button.downgrade()));
             row.add_suffix(&button);
             group.add(&row);
         }
@@ -2866,6 +3092,7 @@ impl Ui {
             {
                 let button = gtk::Button::builder().label("Uninstall…").valign(gtk::Align::Center).build();
                 button.add_css_class("destructive-action");
+                self.page_button(&game.id, &button, "Uninstall…");
                 row.add_suffix(&button);
                 let (u, page, id, steam) = (self.clone(), page.clone(), game.id.clone(), matches!(parts.as_slice(), [(_, How::Steam(_))]));
                 button.connect_clicked(move |_| {
@@ -2938,14 +3165,16 @@ impl Ui {
         let u = self.clone();
         glib::spawn_future_local(async move {
             let g = game.clone();
-            let result = u.with_progress(&game.id, "Uninstalling…", move |_| crate::uninstall::uninstall(&g, &all, with_prefix)).await.unwrap_or_else(|| Err("it stopped with an error".into()));
-            // Its card goes now; the scan that follows shows what's left (a store game as not
-            // installed). Not while Steam asks about its copy.
+            let result = u.with_progress(&game.id, UNINSTALLING, move |_| {
+                slow_for_checking("uninstall");
+                crate::uninstall::uninstall(&g, &all, with_prefix)
+            }).await.unwrap_or_else(|| Err("it stopped with an error".into()));
+            // Not while Steam asks about its copy.
             if result.is_ok() && !steam {
-                if let Some(g) = u.lib.borrow_mut().get_mut(&game.id) {
-                    g.gone = true;
-                }
-                u.refilter();
+                u.went(std::slice::from_ref(&game.id));
+            } else {
+                u.fill();
+                u.show_page_state();
             }
             match result {
                 Ok(done) if done.iter().all(|l| l.starts_with('✓') || l.starts_with("Steam")) => {
@@ -3159,6 +3388,7 @@ impl Ui {
             match found {
                 Ok(list) if list.is_empty() => group.set_visible(false),
                 Ok(list) => {
+                    let mut page_dlc = Vec::new();
                     for d in list {
                         let row = adw::ActionRow::builder().title(&d.title).build();
                         if d.installed {
@@ -3172,10 +3402,15 @@ impl Ui {
                                 dialog.close();
                                 u.install_dlc(&id, d.clone());
                             });
+                            page_dlc.push(button.clone());
                             row.add_suffix(&button);
                         }
                         group.add(&row);
                     }
+                    for button in &page_dlc {
+                        u.page_button(&id, button, "Install");
+                    }
+                    u.show_page_state();
                 }
                 Err(e) => group.add(&adw::ActionRow::builder().title("Couldn't look for DLC").subtitle(e.as_str()).build()),
             }
@@ -3189,6 +3424,7 @@ impl Ui {
         let progress = Arc::new(Mutex::new(-1.0));
         self.installing.borrow_mut().push((id.to_string(), progress.clone(), what));
         self.fill();
+        self.show_page_state();
         let u = self.clone();
         glib::timeout_add_local(std::time::Duration::from_millis(300), move || {
             u.show_progress();
@@ -3196,8 +3432,12 @@ impl Ui {
         });
         let result = gio::spawn_blocking(move || task(&|p| *progress.lock().unwrap() = p)).await.ok();
         self.installing.borrow_mut().retain(|(i, ..)| i != id);
-        // Its card without the bar now, not after the next scan (which can take minutes).
-        self.fill();
+        // Its card without the bar now, not after the next scan (which can take minutes). An
+        // uninstall says itself what's left (`went`): Play came back for a moment first.
+        if what != UNINSTALLING {
+            self.fill();
+            self.show_page_state();
+        }
         result
     }
 
@@ -3212,7 +3452,17 @@ impl Ui {
         let u = self.clone();
         glib::spawn_future_local(async move {
             match u.with_progress(&game.id, "Updating…", move |p| store.update(&sid, p)).await.unwrap_or_else(|| Err("it stopped with an error".into())) {
-                Ok(()) => u.toast(&format!("{} is up to date.", game.name)),
+                Ok(()) => {
+                    // Not offered again until the scan has read the store's list.
+                    let _ = u.change_lib(|lib| {
+                        if let Some(g) = lib.get_mut(&game.id) {
+                            g.entries.iter_mut().for_each(|e| e.update = None);
+                        }
+                    });
+                    u.fill();
+                    u.show_page_state();
+                    u.toast(&format!("{} is up to date.", game.name));
+                }
                 Err(e) => u.alert(&format!("{} couldn't be updated", game.name), &e),
             }
             u.rescan();
@@ -4679,9 +4929,9 @@ impl Ui {
         play.add_css_class("pill");
         play.add_css_class("suggested-action");
         play.set_sensitive(!coming && (download || !matches!(plan, Plan::Cannot(_)) || self.is_running(&game.id)));
+        self.page_button(&game.id, &play, if coming { "Still downloading" } else if download { "Install" } else { "Play" });
         if !download {
             self.run_widgets.borrow_mut().push((game.id.clone(), None, play.downgrade(), true));
-            self.show_running();
         }
         let buttons = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(12).margin_top(12).build();
         buttons.append(&play);
@@ -4702,7 +4952,8 @@ impl Ui {
             });
         }
         let update = game.update().map(|_| {
-            let b = gtk::Button::builder().label("Update").tooltip_text("Download the store's newer version").build();
+            let b = gtk::Button::builder().label(UPDATE).tooltip_text("Download the store's newer version").build();
+            self.page_button(&game.id, &b, UPDATE);
             b.add_css_class("pill");
             buttons.append(&b);
             b
@@ -4891,6 +5142,8 @@ impl Ui {
         }
         let dialog = adw::Dialog::builder().title(&game.name).content_width(720).child(&view).build();
         dialog_slot.replace(Some(dialog.clone()));
+        self.open_page.replace(Some((game.id.clone(), dialog.downgrade())));
+        self.show_page_state();
         let u = self.clone();
         let d = dialog.clone();
         let id = game.id.clone();
@@ -5830,7 +6083,7 @@ fn card(ui: &Rc<Ui>, g: &Game) -> gtk::FlowBoxChild {
     cover.add_overlay(&play);
     if ui.is_installing(&g.id) {
         play.set_visible(false);
-        let bar = gtk::ProgressBar::builder().show_text(true).text("Installing…").valign(gtk::Align::End).margin_start(10).margin_end(10).margin_bottom(10).build();
+        let bar = gtk::ProgressBar::builder().show_text(true).text(ui.installing.borrow().iter().find(|(i, ..)| *i == g.id).map_or("", |(_, _, what)| *what)).valign(gtk::Align::End).margin_start(10).margin_end(10).margin_bottom(10).build();
         bar.add_css_class("install-progress");
         cover.add_overlay(&bar);
         ui.bars.borrow_mut().push((g.id.clone(), bar));

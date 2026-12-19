@@ -141,7 +141,8 @@ pub fn delete(path: &Path, games: &[Game]) -> Result<bool, String> {
     remove(&l, l.trash)
 }
 
-fn remove(l: &Leftover, to_trash: bool) -> Result<bool, String> {
+/// Deletes one `find` just found. Returns whether it went to the Trash.
+pub fn remove(l: &Leftover, to_trash: bool) -> Result<bool, String> {
     if to_trash {
         gio::File::for_path(&l.path).trash(gio::Cancellable::NONE).map_err(|e| format!("{}: {e}", l.path.display()))?;
         crate::log::line(&format!("leftovers: to the Trash: {}", l.path.display()));
