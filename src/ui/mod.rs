@@ -1872,6 +1872,11 @@ impl Ui {
                 let stopped = u.running.replace(found).iter().any(|id| !u.running.borrow().contains(id));
                 u.show_running();
                 if stopped {
+                    // Its play time: Lobby's own is counted as it ends; Steam's is written to
+                    // its files as the game closes, read by a scan (a few seconds, cached).
+                    let u2 = u.clone();
+                    glib::timeout_add_seconds_local_once(10, move || u2.rescan());
+                    u.fill();
                     u.offer_saves().await;
                 }
             }
@@ -2865,13 +2870,17 @@ impl Ui {
         self.lib.borrow().games.iter().find(|g| g.id == id).cloned()
     }
 
-    fn played(&self, id: &str, entry: Option<Entry>) {
+    /// Notes it as played now, and moves its card to the front of Continue playing: the row
+    /// was only made again after a scan, so a Steam game played with the window open stayed
+    /// behind games played the day before.
+    fn played(self: &Rc<Self>, id: &str, entry: Option<Entry>) {
         let _ = self.change_lib(|lib| {
             if let Some(g) = lib.get_mut(id) {
                 g.played = Some(store::now());
                 g.entries.extend(entry);
             }
         });
+        self.fill();
     }
 
     /// Changes the library as it is saved now, saves it and keeps it: a `lobby` command
