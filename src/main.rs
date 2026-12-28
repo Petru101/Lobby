@@ -976,6 +976,10 @@ fn how_json(query: &str) -> Result<(), String> {
 fn how(query: &str) -> Result<(), String> {
     let lib = Library::load().map_or_else(scan, Ok)?;
     let game = lib.find(query)?;
+    if matches!(game.kind, Kind::Download | Kind::WrongSystem) {
+        let files: Vec<String> = leftovers::of(game, &lib.games).iter().flat_map(|l| std::iter::once(&l.path).chain(&l.parts)).map(|p| p.display().to_string()).collect();
+        println!("Delete download: {}", if files.is_empty() { "can't tell which files are only its".into() } else { files.join(", ") });
+    }
     match launch::plan(game) {
         launch::Plan::Run { how, command, cwd, protect } => {
             println!("{} starts with {how}:\n  {}", game.name, command.join(" "));

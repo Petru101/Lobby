@@ -1676,7 +1676,10 @@ impl Ui {
                 match *what {
                     "uninstall" => self.uninstall(id, false),
                     "delete" => {
-                        let chosen: Vec<_> = self.leftovers.borrow().iter().filter(|l| l.id == *id).cloned().collect();
+                        let mut chosen: Vec<_> = self.leftovers.borrow().iter().filter(|l| l.id == *id).cloned().collect();
+                        if let Some(g) = self.game(id) {
+                            chosen.extend(crate::leftovers::of(&g, &self.lib.borrow().games));
+                        }
                         if chosen.is_empty() { eprintln!("do: no download offered") } else { self.delete_leftovers(chosen) }
                     }
                     "favourite" => self.mark(id, |g| g.favourite = !g.favourite),
@@ -2526,7 +2529,15 @@ impl Ui {
             (f, n) if f == n => "They're deleted for good: their drive has no Trash.".to_string(),
             (f, _) => format!("{f} of them are deleted for good (their drive has no Trash); the others go to the Trash."),
         };
-        let dialog = adw::AlertDialog::new(Some(&heading), Some(&format!("This frees {}. The {} stay installed. {trash}", crate::windows_saves::size_text(bytes), if chosen.len() == 1 { "game" } else { "games" })));
+        let games = match chosen.as_slice() {
+            [one] if !one.installed => match one.again {
+                crate::leftovers::Again::Unknown => "The game isn't installed: to play it, you'd have to download it again.".to_string(),
+                _ => format!("The game isn't installed: to play it, you'd have to download it again ({}).", one.again.describe()),
+            },
+            [_] => "The game stays installed.".into(),
+            _ => "The games stay installed.".into(),
+        };
+        let dialog = adw::AlertDialog::new(Some(&heading), Some(&format!("This frees {}. {games} {trash}", crate::windows_saves::size_text(bytes))));
         dialog.add_response("cancel", "Cancel");
         dialog.add_response("delete", "Delete");
         dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
@@ -2557,17 +2568,26 @@ impl Ui {
         self.show_leftover_banner();
         let u = self.clone();
         glib::spawn_future_local(async move {
-            // Still a download of an installed game: looked at again now.
-            let still = gio::spawn_blocking(|| crate::leftovers::find(&Library::load().map(|l| l.games).unwrap_or_default())).await.unwrap_or_default();
+            // Still a download of an installed game, or still not installed: looked at again now.
+            let (any_installed, ids) = (chosen.iter().any(|l| l.installed), chosen.iter().filter(|l| !l.installed).map(|l| l.id.clone()).collect::<HashSet<_>>());
+            let still = gio::spawn_blocking(move || {
+                let games = Library::load().map(|l| l.games).unwrap_or_default();
+                let mut still = if any_installed { crate::leftovers::find(&games) } else { Vec::new() };
+                still.extend(games.iter().filter(|g| ids.contains(&g.id)).flat_map(|g| crate::leftovers::of(g, &games)));
+                still
+            })
+            .await
+            .unwrap_or_default();
             let (mut freed, mut errors) = (0, Vec::new());
             for l in chosen {
-                let (path, now) = (l.path.clone(), still.iter().find(|s| s.path == l.path).cloned());
+                let (path, l_installed, now) = (l.path.clone(), l.installed, still.iter().find(|s| s.path == l.path).cloned());
                 let deleted = gio::spawn_blocking(move || {
                     slow_for_checking("delete");
                     match now {
                         _ if !path.exists() => Ok(()),
                         Some(l) => crate::leftovers::remove(&l, l.trash).map(|_| ()),
-                        None => Err(format!("{} isn't a download of an installed game any more.", path.display())),
+                        None if l_installed => Err(format!("{} isn't a download of an installed game any more.", path.display())),
+                        None => Err(format!("{} isn't only this game's download any more.", path.display())),
                     }
                 })
                 .await
@@ -2577,6 +2597,10 @@ impl Ui {
                         freed += l.bytes;
                         u.deleting.borrow_mut().insert(l.path.clone(), Some(u.scans.get()));
                         u.leftovers.borrow_mut().retain(|o| o.path != l.path);
+                        // Nothing left of it: its card goes too.
+                        if !l.installed && !still.iter().any(|s| s.id == l.id && s.path.exists()) {
+                            u.went(std::slice::from_ref(&l.id));
+                        }
                     }
                     Err(e) => {
                         u.deleting.borrow_mut().remove(&l.path);
@@ -2640,8 +2664,9 @@ impl Ui {
             let state = self.deleting.borrow().get(&l.path).copied();
             row.set_visible(!matches!(state, Some(Some(_))) && l.path.exists());
             button.set_label(if state.is_some() { "Deleting…" } else { "Delete…" });
-            // Not while its game goes: it would be the only copy.
-            button.set_sensitive(state.is_none() && !self.is_installing(&l.id));
+            // Not while its game goes: it would be the only copy. Nor while it's installed from,
+            // or still coming.
+            button.set_sensitive(state.is_none() && !self.is_installing(&l.id) && (l.installed || !self.downloading.borrow().contains(&l.id)));
         }
         self.show_running();
     }
@@ -3038,21 +3063,57 @@ impl Ui {
         group.add(&row);
         // The download it came from, still on the drive.
         for l in self.leftovers.borrow().iter().filter(|l| l.id == game.id) {
-            let gone_for_good = if l.trash { "" } else { " · its drive has no Trash: deleting is for good" };
-            let row = adw::ActionRow::builder().title("Its download").subtitle(format!("{} · {} · {}{gone_for_good}", l.path.display(), crate::windows_saves::size_text(l.bytes), l.again.describe())).subtitle_lines(0).use_markup(false).build();
-            let button = gtk::Button::builder().label("Delete…").valign(gtk::Align::Center).tooltip_text("The game stays installed").build();
-            let l_row = l.clone();
-            let (u, l, page) = (self.clone(), l.clone(), page.clone());
-            button.connect_clicked(move |_| {
-                if let Some(d) = page.borrow().as_ref() {
-                    d.close();
-                }
-                u.confirm_delete_leftovers(vec![l.clone()]);
-            });
-            self.download_rows.borrow_mut().push((l_row, row.downgrade(), button.downgrade()));
-            row.add_suffix(&button);
-            group.add(&row);
+            group.add(&self.download_row(l, page));
         }
+        group
+    }
+
+    /// A download on its game's page, with Delete….
+    fn download_row(self: &Rc<Self>, l: &crate::leftovers::Leftover, page: &Rc<RefCell<Option<adw::Dialog>>>) -> adw::ActionRow {
+        let gone_for_good = if l.trash { "" } else { " · its drive has no Trash: deleting is for good" };
+        let more = match l.parts.len() {
+            0 => String::new(),
+            1 => " and 1 more file".into(),
+            n => format!(" and {n} more files"),
+        };
+        let row = adw::ActionRow::builder().title(if l.installed { "Its download" } else { "Delete download" }).subtitle(format!("{}{more} · {} · {}{gone_for_good}", l.path.display(), crate::windows_saves::size_text(l.bytes), l.again.describe())).subtitle_lines(0).use_markup(false).build();
+        let button = gtk::Button::builder().label("Delete…").valign(gtk::Align::Center).build();
+        if l.installed {
+            button.set_tooltip_text(Some("The game stays installed"));
+        } else {
+            button.add_css_class("destructive-action");
+        }
+        self.download_rows.borrow_mut().push((l.clone(), row.downgrade(), button.downgrade()));
+        let (u, l, page) = (self.clone(), l.clone(), page.clone());
+        button.connect_clicked(move |_| {
+            if let Some(d) = page.borrow().as_ref() {
+                d.close();
+            }
+            u.confirm_delete_leftovers(vec![l.clone()]);
+        });
+        row.add_suffix(&button);
+        row
+    }
+
+    /// Deleting a download that isn't installed, where an installed game's page has Uninstall.
+    /// Looked up in the background: a repack's folder is measured, on a drive that may sleep.
+    fn delete_download_group(self: &Rc<Self>, game: &Game, page: &Rc<RefCell<Option<adw::Dialog>>>) -> adw::PreferencesGroup {
+        let group = adw::PreferencesGroup::new();
+        // In its place from the start: the page is only as tall as what it opens with.
+        let looking = adw::ActionRow::builder().title("Delete download").subtitle("Looking at its files…\n").build();
+        group.add(&looking);
+        let (u, shown, game, games, page) = (self.clone(), group.clone(), game.clone(), self.lib.borrow().games.clone(), page.clone());
+        glib::spawn_future_local(async move {
+            let found = gio::spawn_blocking(move || crate::leftovers::of(&game, &games)).await.unwrap_or_default();
+            shown.remove(&looking);
+            for l in &found {
+                shown.add(&u.download_row(l, &page));
+            }
+            if found.is_empty() {
+                shown.add(&adw::ActionRow::builder().title("Delete download").subtitle("Lobby can't tell which files are only this download's: delete them yourself.").build());
+            }
+            u.show_page_state();
+        });
         group
     }
 
@@ -5220,6 +5281,8 @@ impl Ui {
         if game.kind == Kind::Game {
             content.append(&files);
             content.append(&self.uninstall_group(&game, &dialog_slot));
+        } else if matches!(game.kind, Kind::Download | Kind::WrongSystem) && !game.gone && !game.missing {
+            content.append(&self.delete_download_group(&game, &dialog_slot));
         }
 
         let view = adw::ToolbarView::new();

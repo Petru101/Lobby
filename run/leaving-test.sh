@@ -6,6 +6,7 @@
 # Steam does. EXTRA=<VAR=value> is for the window. The picture is in that home (out.png).
 # SAVES=1 gives Alpha and Beta Quest saves in their own folders; BACK=<s> puts Alpha Quest's folder
 # back without them that long after the window starts, as installing it again does.
+# WAITING=1 adds two downloads not installed: Epsilon Quest.zip, and Zeta Quest.zip with a .z01.
 # LOCK=<file or folder in that home> can't be deleted (for a delete that fails).
 dir=$(cd "$(dirname "$0")/.." && pwd)
 t=$(realpath "$HOME")/.cache/lobby-test/leaving
@@ -19,6 +20,10 @@ for g in Alpha Beta Gamma; do
     (cd "$t/home/Games" && python3 -c "import shutil,sys; shutil.make_archive(sys.argv[1], 'zip', '.', sys.argv[2])" "$t/home/Downloads/$g Quest" "$g Quest")
     echo "$HOME/Downloads/$g Quest.zip" > "$f/.lobby-download"
 done
+if [ -n "$WAITING" ]; then
+    for g in Epsilon Zeta; do cp "$t/home/Downloads/Alpha Quest.zip" "$t/home/Downloads/$g Quest.zip"; done
+    head -c 2000000 /dev/urandom > "$t/home/Downloads/Zeta Quest.z01"
+fi
 if [ -n "$SAVES" ]; then
     cp -r "$t/home/Games/Alpha Quest" "$t/again"
     for g in Alpha Beta; do mkdir "$t/home/Games/$g Quest/Saves"; echo "$g's progress" > "$t/home/Games/$g Quest/Saves/1.sav"; touch -d "+1 hour" "$t/home/Games/$g Quest/Saves/1.sav"; done
