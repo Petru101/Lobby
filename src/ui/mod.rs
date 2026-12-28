@@ -684,9 +684,9 @@ fn build(app: &adw::Application) {
     toolbar.add_top_bar(&busy);
     let leftover_banner = adw::Banner::builder().button_label("Clean up…").revealed(false).build();
     toolbar.add_top_bar(&leftover_banner);
-    let closed_banner = adw::Banner::builder().button_label("Open").revealed(false).build();
+    let closed_banner = adw::Banner::builder().use_markup(false).button_label("Open").revealed(false).build();
     toolbar.add_top_bar(&closed_banner);
-    let read_only_banner = adw::Banner::builder().button_label("How to fix…").revealed(false).build();
+    let read_only_banner = adw::Banner::builder().use_markup(false).button_label("How to fix…").revealed(false).build();
     toolbar.add_top_bar(&read_only_banner);
     // What most games need that this computer lacks (`programs`): Steam, curl, 7-Zip ...
     let missing = crate::programs::missing().into_iter().filter(|p| p.essential).collect::<Vec<_>>();
@@ -1914,7 +1914,7 @@ impl Ui {
             }
             for (id, f, offer) in new {
                 let name = u.game(&id).map(|g| g.name).unwrap_or(id.clone());
-                let toast = adw::Toast::builder().title(format!("{name} closed {} without showing anything", crate::starts::after(f.seconds))).button_label(offer).timeout(10).build();
+                let toast = adw::Toast::builder().use_markup(false).title(format!("{name} closed {} without showing anything", crate::starts::after(f.seconds))).button_label(offer).timeout(10).build();
                 let u2 = u.clone();
                 toast.connect_button_clicked(move |_| match offer {
                     FIX_IT => u2.fix_game(&id, Rc::default()),
@@ -2390,7 +2390,7 @@ impl Ui {
             let mine: Vec<_> = u.leftovers.borrow().iter().filter(|l| l.id == id && !u.is_deleting(l)).cloned().collect();
             if let Some(first) = mine.first() {
                 let file = first.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let toast = adw::Toast::builder().title(format!("{} is installed. Its download, {file}, is still there.", first.name)).button_label("Delete…").timeout(12).build();
+                let toast = adw::Toast::builder().use_markup(false).title(format!("{} is installed. Its download, {file}, is still there.", first.name)).button_label("Delete…").timeout(12).build();
                 let u2 = u.clone();
                 toast.connect_button_clicked(move |_| u2.confirm_delete_leftovers(mine.clone()));
                 u.toasts.add_toast(toast);
@@ -2407,7 +2407,7 @@ impl Ui {
         glib::spawn_future_local(async move {
             let failed: Vec<String> = gio::spawn_blocking(move || closed.iter().filter_map(|d| crate::drives::open(d).err()).collect()).await.unwrap_or_default();
             for f in failed {
-                u.toasts.add_toast(adw::Toast::builder().title(f).timeout(10).build());
+                u.toasts.add_toast(adw::Toast::builder().use_markup(false).title(f).timeout(10).build());
             }
             u.rescan();
         });
@@ -2675,8 +2675,13 @@ impl Ui {
         self.page_buttons.borrow_mut().push((id.to_string(), button.downgrade(), label, button.is_sensitive()));
     }
 
+    /// Names go in as they are: libadwaita reads titles, subtitles and descriptions as markup
+    /// unless told not to, and one with a & (Hela: of Mice & Magic) then shows nothing. So
+    /// `use_markup(false)` on whatever holds a name, a path or an error, or
+    /// `glib::markup_escape_text` where there's no such setting (a group's or a status page's
+    /// description).
     fn toast(&self, text: &str) {
-        self.toasts.add_toast(adw::Toast::builder().title(text).timeout(4).build());
+        self.toasts.add_toast(adw::Toast::builder().use_markup(false).title(text).timeout(4).build());
     }
 
     fn alert(&self, heading: &str, body: &str) {
@@ -3135,7 +3140,7 @@ impl Ui {
             } else {
                 "It goes into a folder of its own name in the folder you pick."
             };
-            let group = adw::PreferencesGroup::builder().description(format!("{} takes {}. {how}{windows}", game.name, crate::windows_saves::size_text(bytes))).build();
+            let group = adw::PreferencesGroup::builder().description(format!("{} takes {}. {how}{windows}", glib::markup_escape_text(&game.name), crate::windows_saves::size_text(bytes))).build();
             let page = adw::PreferencesPage::new();
             page.add(&group);
             let view = adw::ToolbarView::new();
@@ -3209,7 +3214,7 @@ impl Ui {
     fn uninstall_group(self: &Rc<Self>, game: &Game, page: &Rc<RefCell<Option<adw::Dialog>>>) -> adw::PreferencesGroup {
         use crate::uninstall::How;
         let group = adw::PreferencesGroup::new();
-        let row = adw::ActionRow::builder().title("Uninstall").build();
+        let row = adw::ActionRow::builder().use_markup(false).title("Uninstall").build();
         let parts = crate::uninstall::parts(game);
         match parts.as_slice() {
             [(_, How::Not(why))] => row.set_subtitle(why),
@@ -3554,7 +3559,7 @@ impl Ui {
                 Ok(list) => {
                     let mut page_dlc = Vec::new();
                     for d in list {
-                        let row = adw::ActionRow::builder().title(&d.title).build();
+                        let row = adw::ActionRow::builder().use_markup(false).title(&d.title).build();
                         if d.installed {
                             let label = gtk::Label::new(Some("Installed"));
                             label.add_css_class("dim-label");
@@ -3576,7 +3581,7 @@ impl Ui {
                     }
                     u.show_page_state();
                 }
-                Err(e) => group.add(&adw::ActionRow::builder().title("Couldn't look for DLC").subtitle(e.as_str()).build()),
+                Err(e) => group.add(&adw::ActionRow::builder().use_markup(false).title("Couldn't look for DLC").subtitle(e.as_str()).build()),
             }
         });
     }
@@ -3806,7 +3811,7 @@ impl Ui {
         add.add_css_class("suggested-action");
         added.set_header_suffix(Some(&add));
         let remove_row = |group: &adw::PreferencesGroup, path: &std::path::Path, which: fn(&mut crate::places::Places) -> &mut Vec<std::path::PathBuf>| {
-            let row = adw::ActionRow::builder().title(path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())).subtitle(path.display().to_string()).build();
+            let row = adw::ActionRow::builder().use_markup(false).title(path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())).subtitle(path.display().to_string()).build();
             let remove = gtk::Button::builder().icon_name("list-remove-symbolic").tooltip_text("Stop looking here").valign(gtk::Align::Center).build();
             remove.add_css_class("flat");
             row.add_suffix(&remove);
@@ -3875,7 +3880,7 @@ impl Ui {
         if let Some(home) = &home {
             let mine = &places.added;
             for r in crate::sources::folders::roots(home).into_iter().filter(|r| !mine.iter().any(|m| crate::library::norm(m) == *r)) {
-                auto.add(&adw::ActionRow::builder().title(r.file_name().map_or_else(|| r.display().to_string(), |n| n.to_string_lossy().into_owned())).subtitle(r.display().to_string()).build());
+                auto.add(&adw::ActionRow::builder().use_markup(false).title(r.file_name().map_or_else(|| r.display().to_string(), |n| n.to_string_lossy().into_owned())).subtitle(r.display().to_string()).build());
             }
         }
         page.add(&auto);
@@ -4000,12 +4005,12 @@ impl Ui {
             }
             list.set_title(&format!("Found {} games outside the folders Lobby looks in", found.games.len()));
             if !new_libs.is_empty() {
-                list.set_description(Some(&format!("Also {} Steam {} Steam doesn't use ({}): {} games show under Steam, where they can be moved into Steam.", new_libs.len(), if new_libs.len() == 1 { "library" } else { "libraries" }, new_libs.iter().map(|l| l.display().to_string()).collect::<Vec<_>>().join(", "), if new_libs.len() == 1 { "its" } else { "their" })));
+                list.set_description(Some(&format!("Also {} Steam {} Steam doesn't use ({}): {} games show under Steam, where they can be moved into Steam.", new_libs.len(), if new_libs.len() == 1 { "library" } else { "libraries" }, glib::markup_escape_text(&new_libs.iter().map(|l| l.display().to_string()).collect::<Vec<_>>().join(", ")), if new_libs.len() == 1 { "its" } else { "their" })));
             }
             let mut checks = Vec::new();
             for f in &found.games {
                 let name = f.folder.file_name().map_or_else(|| f.folder.display().to_string(), |n| n.to_string_lossy().into_owned());
-                let row = adw::ActionRow::builder().title(&name).subtitle(format!("{} · {}", f.why, f.folder.display())).build();
+                let row = adw::ActionRow::builder().use_markup(false).title(&name).subtitle(format!("{} · {}", f.why, f.folder.display())).build();
                 let check = gtk::CheckButton::builder().active(true).valign(gtk::Align::Center).build();
                 row.add_prefix(&check);
                 row.set_activatable_widget(Some(&check));
@@ -4098,7 +4103,7 @@ impl Ui {
                 Ok(f) => f,
                 Err(e) => {
                     status.set_title("Couldn't look for free games");
-                    status.set_description(Some(&e));
+                    status.set_description(Some(&glib::markup_escape_text(&e)));
                     status.set_child(None::<&gtk::Widget>);
                     return;
                 }
@@ -4482,7 +4487,7 @@ impl Ui {
         let dialog = adw::Dialog::builder().title("Accounts").content_width(560).content_height(560).child(&view).build();
         // Steam: the Steam app's own sign-in, read from its files; nothing to sign in to here.
         let steam = crate::sources::Home::find().and_then(|h| crate::sources::steam_owned::account(&h));
-        let row = adw::ActionRow::builder().title("Steam").build();
+        let row = adw::ActionRow::builder().use_markup(false).title("Steam").build();
         match steam {
             Some(account) => {
                 let who = if account.name.is_empty() { String::new() } else { format!(" as {}", account.name) };
@@ -4500,7 +4505,7 @@ impl Ui {
         }
         group.add(&row);
         for store in Store::ALL {
-            let row = adw::ActionRow::builder().title(store.name()).build();
+            let row = adw::ActionRow::builder().use_markup(false).title(store.name()).build();
             let account = store.account();
             let button = gtk::Button::builder().label(if account.is_some() { "Sign out" } else { "Sign in" }).valign(gtk::Align::Center).build();
             match &account {
@@ -4680,7 +4685,7 @@ impl Ui {
                 // Said, not only logged: a refused signature is something to know about.
                 Ok(Some((up, Err(e), _))) => {
                     crate::log::line(&format!("self-update: {e}"));
-                    let toast = adw::Toast::builder().title(format!("Lobby {} wasn't installed", up.version)).button_label("Why?").timeout(0).build();
+                    let toast = adw::Toast::builder().use_markup(false).title(format!("Lobby {} wasn't installed", up.version)).button_label("Why?").timeout(0).build();
                     let u2 = u.clone();
                     toast.connect_button_clicked(move |_| u2.alert("Lobby wasn't updated", &e));
                     u.toasts.add_toast(toast);
@@ -4692,7 +4697,7 @@ impl Ui {
     }
 
     fn update_ready(self: &Rc<Self>, up: &crate::appimage::Update) {
-        let toast = adw::Toast::builder().title(format!("Lobby {} is ready", up.version)).button_label("Restart").timeout(0).build();
+        let toast = adw::Toast::builder().use_markup(false).title(format!("Lobby {} is ready", up.version)).button_label("Restart").timeout(0).build();
         let u = self.clone();
         toast.connect_button_clicked(move |_| u.restart());
         self.toasts.add_toast(toast);
@@ -4701,7 +4706,7 @@ impl Ui {
     /// A new version waiting for the person: Install, or Download when Lobby can't replace its
     /// own file.
     fn update_out(self: &Rc<Self>, up: crate::appimage::Update, can_replace: bool) {
-        let toast = adw::Toast::builder().title(format!("Lobby {} is out", up.version)).button_label(if can_replace { "Install…" } else { "Download" }).timeout(0).build();
+        let toast = adw::Toast::builder().use_markup(false).title(format!("Lobby {} is out", up.version)).button_label(if can_replace { "Install…" } else { "Download" }).timeout(0).build();
         let u = self.clone();
         toast.connect_button_clicked(move |_| {
             if can_replace {
@@ -5161,7 +5166,7 @@ impl Ui {
 
         let info = adw::PreferencesGroup::new();
         let row = |title: &str, value: &str| {
-            let r = adw::ActionRow::builder().title(title).subtitle(value).subtitle_selectable(true).build();
+            let r = adw::ActionRow::builder().use_markup(false).title(title).subtitle(value).subtitle_selectable(true).build();
             r.add_css_class("property");
             info.add(&r);
         };
@@ -5414,7 +5419,7 @@ impl Ui {
         let unsupported = launch::frame_rate_unsupported(plan);
         let help = unsupported.clone().unwrap_or_else(|| "MangoHud's overlay in the corner: frames per second, frame times, CPU and GPU load. Right Shift+F12 hides it while playing. From Play, and from its app-menu and desktop shortcuts.".into());
         let group = adw::PreferencesGroup::new();
-        let row = adw::SwitchRow::builder().title("Show frame rate").subtitle(&help).subtitle_lines(0).active(game.frame_rate).sensitive(unsupported.is_none() || game.frame_rate).build();
+        let row = adw::SwitchRow::builder().use_markup(false).title("Show frame rate").subtitle(&help).subtitle_lines(0).active(game.frame_rate).sensitive(unsupported.is_none() || game.frame_rate).build();
         let (u, id) = (self.clone(), game.id.clone());
         row.connect_active_notify(move |row| {
             let on = row.is_active();
@@ -5436,7 +5441,7 @@ impl Ui {
         use crate::pad_keys::{self, Layout};
         let unsupported = launch::controller_unsupported(plan);
         let help = unsupported.clone().unwrap_or_else(|| "For a game that only knows the keyboard: while it runs, the controller presses keys, and the right stick moves the mouse. Arrow keys suit menus and 2D games, WASD and mouse 3D ones. Leave it off for a game with controller support of its own, or it gets both.".into());
-        let group = adw::PreferencesGroup::builder().title("Controller").description(&help).build();
+        let group = adw::PreferencesGroup::builder().title("Controller").description(glib::markup_escape_text(&help)).build();
         // A game played through an app with a controller switch of its own (Roblox's Sober),
         // which also needs every input device: on and off, both together.
         if let Some(app) = crate::sources::apps::of_game(game).filter(|a| a.controller.is_some() && game.kind == Kind::Game) {
@@ -5560,7 +5565,7 @@ impl Ui {
         let locked = launch::proton_locked(game, plan, &self.lib.borrow().games);
         let (own, prefix) = launch::proton_and_prefix(game, plan);
         let help = locked.clone().unwrap_or_else(|| "Any Proton Steam has, its own and GE-Proton's. Used from Play and from its app-menu and desktop shortcuts.".into());
-        let group = adw::PreferencesGroup::builder().title("Proton").description(&help).build();
+        let group = adw::PreferencesGroup::builder().title("Proton").description(glib::markup_escape_text(&help)).build();
         if locked.is_some() {
             // Shared with other games (Heroic's shared prefix): a copy of its own frees it.
             let shares = crate::stores::installed_in(game).is_some_and(|(s, id)| crate::stores::wine_setup(s, &id).is_some()) && !crate::import::sharing(game, &self.lib.borrow().games).1.is_empty();
@@ -5668,7 +5673,7 @@ impl Ui {
     fn options_group(self: &Rc<Self>, game: &Game, plan: &Plan) -> adw::PreferencesGroup {
         let unsupported = launch::options_unsupported(plan);
         let help = unsupported.clone().unwrap_or_else(|| "Added after the game's program, like -dx11 -windowed. Variables go before %command%: PROTON_LOG=1 %command% -dx11. Used from Play, and from its app-menu and desktop shortcuts.".into());
-        let group = adw::PreferencesGroup::builder().title("Launch options").description(&help).build();
+        let group = adw::PreferencesGroup::builder().title("Launch options").description(glib::markup_escape_text(&help)).build();
         let row = adw::EntryRow::builder().title("Options").text(game.launch_options.as_deref().unwrap_or_default()).show_apply_button(true).sensitive(unsupported.is_none()).build();
         let (u, id) = (self.clone(), game.id.clone());
         row.connect_apply(move |row| {
@@ -5697,7 +5702,7 @@ impl Ui {
         let unsupported = launch::protection_unsupported(plan);
         let help = unsupported.clone().unwrap_or_else(|| "What the game can reach when it starts: from Play, and from its app-menu and desktop shortcuts too (not from a shortcut in Steam's library).".into());
         let level = sandbox::level(game);
-        let group = adw::PreferencesGroup::builder().title("Protection").description(&help).build();
+        let group = adw::PreferencesGroup::builder().title("Protection").description(glib::markup_escape_text(&help)).build();
         let names: Vec<&str> = Level::ALL.iter().map(|l| l.name()).collect();
         let combo = adw::ComboRow::builder()
             .title("Level")
@@ -5735,7 +5740,7 @@ impl Ui {
             .build();
         let (u, id, list) = (self.clone(), game.id.clone(), folders.clone());
         let add_row: Rc<dyn Fn(std::path::PathBuf)> = Rc::new(move |folder| {
-            let row = adw::ActionRow::builder().title(folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).subtitle(folder.display().to_string()).build();
+            let row = adw::ActionRow::builder().use_markup(false).title(folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).subtitle(folder.display().to_string()).build();
             let remove = gtk::Button::builder().icon_name("user-trash-symbolic").tooltip_text("Stop sharing it").valign(gtk::Align::Center).build();
             remove.add_css_class("flat");
             let (u, id, l, r) = (u.clone(), id.clone(), list.clone(), row.clone());

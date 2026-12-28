@@ -111,7 +111,7 @@ impl Ui {
                             stays
                         });
                         say();
-                        toasts.add_toast(adw::Toast::builder().title(if deleted.len() == 1 { "It's in the Trash.".to_string() } else { format!("{} copies are in the Trash.", deleted.len()) }).timeout(4).build());
+                        toasts.add_toast(adw::Toast::builder().use_markup(false).title(if deleted.len() == 1 { "It's in the Trash.".to_string() } else { format!("{} copies are in the Trash.", deleted.len()) }).timeout(4).build());
                     });
                 })
             };

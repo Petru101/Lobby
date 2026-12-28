@@ -27,7 +27,7 @@ impl Ui {
             }).await.unwrap_or_else(|_| Err("it stopped with an error".into()));
             match found {
                 Ok(Some(name)) => {
-                    let toast = adw::Toast::builder().title(format!("{name} is out")).button_label("See").timeout(0).build();
+                    let toast = adw::Toast::builder().use_markup(false).title(format!("{name} is out")).button_label("See").timeout(0).build();
                     toast.connect_dismissed(|_| protons::answered());
                     let u2 = u.clone();
                     toast.connect_button_clicked(move |_| u2.proton_versions(Some(name.clone())));
@@ -43,7 +43,7 @@ impl Ui {
     pub(super) fn proton_versions(self: &Rc<Self>, newer: Option<String>) {
         let page = adw::PreferencesPage::new();
         let new = adw::PreferencesGroup::builder().title("GE-Proton").description("Proton runs Windows games on Linux. GE-Proton is a version of it made by the community, which Lobby uses for games that aren't from Steam.").build();
-        let look = adw::ActionRow::builder().title("Look for a new version").subtitle("Games you already have keep the one they were set up with. Only games set up from then on use the new one.").subtitle_lines(0).build();
+        let look = adw::ActionRow::builder().use_markup(false).title("Look for a new version").subtitle("Games you already have keep the one they were set up with. Only games set up from then on use the new one.").subtitle_lines(0).build();
         let button = gtk::Button::builder().label("Check now").valign(gtk::Align::Center).build();
         look.add_suffix(&button);
         new.add(&look);
