@@ -1,6 +1,6 @@
 //! Flashpoint (flashpointarchive.org), which the Flash games on the Online page play in: its
 //! Linux version, installed by Lobby the first time one is played. Lobby starts one game with
-//! Flashpoint's own parts (its Flash player and the small server that stands in for the sites
+//! Flashpoint's own parts (its Flash player or whatever else a game needs, and the small server that stands in for the sites
 //! the games were on), not its launcher, which would open its whole window each time and stay
 //! open after the game. A game's file comes from Flashpoint's server the first time it's played.
 
@@ -10,6 +10,8 @@ use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
+
+use crate::flashpoint_programs::{self, Program};
 
 /// Flashpoint Infinity 14.0.3 for Linux, linked from flashpointarchive.org/downloads, which
 /// gives the checksum.
@@ -167,12 +169,13 @@ struct Listed {
     /// Its file in Data/Games, size and checksum; none for an older one, whose files are
     /// separate (`Legacy/htdocs`, by address).
     zip: Option<(String, u64, String)>,
-    /// What its Flash player opens.
+    /// What its program is told to open, and the address in that.
+    command: String,
     address: String,
     title: String,
     by: String,
-    /// A game (not an animation) that the player Lobby starts opens as it is.
-    ours: bool,
+    /// What starts it, for a game (not an animation) Flashpoint can start on Linux.
+    program: Option<Program>,
 }
 
 fn catalogue() -> Result<rusqlite::Connection, String> {
@@ -182,8 +185,7 @@ fn catalogue() -> Result<rusqlite::Connection, String> {
 fn listed(db: &rusqlite::Connection, id: &str) -> Result<Listed, String> {
     // A game's file is named after when it was added, in milliseconds.
     let sql = "SELECT g.launchCommand, d.launchCommand, d.size, d.sha256, strftime('%s', d.dateAdded), substr(d.dateAdded, 20),
-               g.title, g.developer, g.library = 'arcade' AND coalesce(d.parameters, '') = '' AND
-               replace(coalesce(nullif(d.applicationPath, ''), g.applicationPath), '/', '\\') = 'FPSoftware\\Flash\\flashplayer_32_sa.exe'
+               g.title, g.developer, CASE g.library WHEN 'arcade' THEN coalesce(nullif(d.applicationPath, ''), g.applicationPath) END
                FROM game g LEFT JOIN game_data d ON d.id = g.activeDataId WHERE g.id = ?1";
     db.query_row(sql, [id], |r| {
         let (own, packed, size, sha, seconds, rest): (String, Option<String>, Option<u64>, Option<String>, Option<String>, Option<String>) = (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?);
@@ -191,9 +193,15 @@ fn listed(db: &rusqlite::Connection, id: &str) -> Result<Listed, String> {
             (Some(s), Some(sha)) => Some((format!("{id}-{s}{}.zip", milliseconds(&rest.unwrap_or_default())), size.unwrap_or(0), sha)),
             _ => None,
         };
-        let address = packed.filter(|a| !a.is_empty()).unwrap_or(own).trim().trim_matches('"').to_string();
-        let ours = r.get::<_, Option<bool>>(8)?.unwrap_or(false) && address.starts_with("http");
-        Ok(Listed { zip, address, title: r.get(6)?, by: r.get::<_, Option<String>>(7)?.unwrap_or_default(), ours })
+        let command = packed.filter(|a| !a.is_empty()).unwrap_or(own).trim().to_string();
+        let program = r.get::<_, Option<String>>(8)?.and_then(|p| flashpoint_programs::program(&dir(), &p));
+        let address = match program {
+            // All of it is the address, which may have spaces.
+            None | Some(Program::Player) => command.trim_matches('"').to_string(),
+            Some(_) => flashpoint_programs::words(&command).into_iter().find(|w| w.starts_with("http")).unwrap_or_default(),
+        };
+        let program = program.filter(|_| address.starts_with("http"));
+        Ok(Listed { zip, command, address, title: r.get(6)?, by: r.get::<_, Option<String>>(7)?.unwrap_or_default(), program })
     })
     .map_err(|e| format!("Flashpoint's catalogue doesn't have it ({e})."))
 }
@@ -204,10 +212,14 @@ fn milliseconds(rest: &str) -> String {
     format!("{digits:0<3}")
 }
 
-/// An address's file under Legacy/htdocs: its site's name and path, as they are on disk.
+/// An address's file under Legacy/htdocs: its site's name and path, as they are on disk. The
+/// page it starts from, for a game of many files.
 fn legacy_path(address: &str) -> Option<String> {
     let rest = address.trim().trim_matches('"').split_once("://").map_or(address, |(_, r)| r);
-    let path = rest.split(['?', '#']).next()?.replace("%20", " ");
+    let mut path = rest.split(['?', '#']).next()?.replace("%20", " ");
+    if path.ends_with('/') {
+        path.push_str("index.html");
+    }
     (path.contains('/') && !path.split('/').any(|p| p.is_empty() || p.starts_with('.'))).then_some(path)
 }
 
@@ -251,7 +263,7 @@ pub fn kept() -> Vec<Kept> {
     ids.dedup();
     ids.into_iter()
         .filter_map(|id| {
-            let game = listed(&db, &id).ok().filter(|g| g.ours && !g.title.trim().is_empty())?;
+            let game = listed(&db, &id).ok().filter(|g| g.program.is_some() && !g.title.trim().is_empty())?;
             file_of(&game).filter(|f| f.is_file())?;
             Some(Kept { id, name: game.title.trim().to_string() })
         })
@@ -340,7 +352,12 @@ fn part(program: &Path, folder: &str) -> Command {
 
 /// A program of Flashpoint's Wine, in a Windows setup.
 fn windows_part(program: &str, setup: &Path) -> Command {
-    let mut c = part(&wine().join("bin").join(program), "FPSoftware/Flash");
+    with_wine(&wine().join("bin").join(program), setup)
+}
+
+/// A program that runs Flashpoint's Wine, or is it, in a Windows setup.
+fn with_wine(program: &Path, setup: &Path) -> Command {
+    let mut c = part(program, "FPSoftware/Flash");
     c.env("WINEPREFIX", setup).env("WINEDEBUG", "fixme-all").env("WINEDLLOVERRIDES", "winemenubuilder.exe=d");
     c.env("PATH", format!("{}:{}", wine().join("bin").display(), dir().join("Libraries/bin").display()));
     c
@@ -421,7 +438,7 @@ fn helper(mut c: Command) -> Result<Helper, String> {
 }
 
 /// Starts a game and waits for it: Flashpoint's server on ports of its own (Flashpoint itself
-/// may be open, or another game), the game's file handed to it, then the Flash player.
+/// may be open, or another game), the game's file handed to it, then the game's program.
 pub fn run(id: &str) -> Result<ExitStatus, String> {
     fetch(id, &|_| {})?;
     let game = listed(&catalogue()?, id)?;
@@ -446,12 +463,43 @@ pub fn run(id: &str) -> Result<ExitStatus, String> {
     if let Some((name, ..)) = &game.zip {
         mount(zips, name)?;
     }
+    let setup = setup(id)?;
+    let view = setup.join("Flashpoint");
+    let program = game.program.unwrap_or(Program::Player);
+    if program != Program::Player {
+        flashpoint_programs::view(&dir(), &view, proxy, older).map_err(|e| format!("its view of Flashpoint: {e}"))?;
+    }
+    let mut c = match &program {
+        Program::Player => {
+            let mut c = windows_part("wine", &setup);
+            c.arg(player()).arg(&game.address);
+            c
+        }
+        Program::Launcher => {
+            let mut c = part(&dir().join("Launcher/flashpoint-launcher"), "Launcher");
+            c.args(["--ozone-platform-hint=auto", "browser_mode=true"]).arg(format!("browser_url={}", game.address)).current_dir(view.join("Launcher"));
+            c
+        }
+        Program::Windows(exe) => {
+            let exe = view.join(exe);
+            let mut c = windows_part("wine", &setup);
+            c.current_dir(exe.parent().unwrap_or(&view)).arg(&exe).args(flashpoint_programs::words(&game.command));
+            c
+        }
+        Program::Script(script) => {
+            let mut c = with_wine(&view.join(script), &setup);
+            // Flashpoint's browser crashes in its Wine the first time it draws with Direct3D
+            // 11, and after that does without by itself.
+            c.current_dir(&view).env("WINEDLLOVERRIDES", "winemenubuilder.exe,d3d11=d");
+            c.env("FP_PATH", &view).args(flashpoint_programs::words(&game.command));
+            c
+        }
+    };
     let through = format!("http://127.0.0.1:{proxy}/");
-    let mut c = windows_part("wine", &setup(id)?);
-    c.arg(player()).arg(&game.address).env("http_proxy", &through).env("HTTP_PROXY", &through);
-    // The part Flashpoint adds to the player (FlashpointProxy) asks for this one.
+    c.env("http_proxy", &through).env("HTTP_PROXY", &through);
+    // The part Flashpoint adds to its Flash players (FlashpointProxy) asks for this one.
     c.env("FP_PROXY_PORT", proxy.to_string());
-    helper(c)?.0.wait().map_err(|e| format!("its Flash player: {e}"))
+    helper(c)?.0.wait().map_err(|e| format!("its program: {e}"))
 }
 
 fn answers(port: u16) -> Result<(), String> {
@@ -492,6 +540,7 @@ mod tests {
         assert_eq!(legacy_path("http://localflash/agony-the-portal/agony the portal.swf").as_deref(), Some("localflash/agony-the-portal/agony the portal.swf"));
         assert_eq!(legacy_path("http://uploads.ungrounded.net/493000/493714_RPGx6.swf?f1241").as_deref(), Some("uploads.ungrounded.net/493000/493714_RPGx6.swf"));
         assert_eq!(legacy_path("http://a/../../etc/passwd"), None);
+        assert_eq!(legacy_path("http://a.com/games/b/?c").as_deref(), Some("a.com/games/b/index.html"));
         assert_eq!(legacy_path(""), None);
     }
 
@@ -531,8 +580,8 @@ mod tests {
         assert_eq!((a.zip.unwrap().0.as_str(), a.address.as_str()), ("a-1642304677063.zip", "http://x.com/a.swf"));
         let b = listed(&db, "b").unwrap();
         assert!(b.zip.is_none() && b.address == "http://x.com/b.swf");
-        // The ones Lobby can start: not an animation, nor one that needs Flashpoint's browser.
-        assert_eq!(["a", "b", "c"].map(|id| listed(&db, id).unwrap().ours), [true, true, false]);
+        // The ones Lobby can start: not an animation.
+        assert_eq!(["a", "b", "c"].map(|id| listed(&db, id).unwrap().program), [Some(Program::Player), Some(Program::Player), None]);
         assert_eq!(played(&db).unwrap(), ["b"]);
         assert_eq!((not_there(&db, "a").unwrap(), not_there(&db, "a").unwrap()), (1, 0));
         assert_eq!(listed(&db, "c").unwrap().zip.unwrap().0, "c-1642304677000.zip");

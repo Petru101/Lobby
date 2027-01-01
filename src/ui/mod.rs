@@ -1561,7 +1561,7 @@ impl Ui {
         let text = format!(
             "This page is a list of free games worth trying. They aren't installed: nothing is downloaded until you choose to play one. The ones you've downloaded are on the Installed page too.\n\n\
              The Flash games are old browser games, picked by hand. They play in Flashpoint, a free archive that keeps them working. {flashpoint}\n\n\
-             Flashpoint has about 200,000 more games and animations. {open} Flashpoint Archive from your app menu to look through them. Most Flash games you play there show up in Lobby too, on the Installed page.\n\n\
+             Flashpoint has about 200,000 more games and animations. {open} Flashpoint Archive from your app menu to look through them. Nearly all the games you play there show up in Lobby too, on the Installed page.\n\n\
              Roblox isn't a Flash game: it plays through Sober, a free app Lobby can install."
         );
         let alert = adw::AlertDialog::new(Some("About these games"), None);

@@ -10,6 +10,7 @@ mod drives;
 mod evdev;
 mod extras;
 mod flashpoint;
+mod flashpoint_programs;
 mod fixing;
 mod guide;
 mod heal;
@@ -199,7 +200,7 @@ fn main() -> ExitCode {
         // How Play runs a game protected: `lobby sandbox <id> -- <command>`.
         (Some("sandbox"), _) if args.get(2).is_some_and(|a| a == "--") && args.len() > 3 => return in_sandbox(&args[1], &args[3..]),
         (Some("flashpoint"), []) => flashpoint::open().inspect_err(|why| notify(Some("dialog-warning"), "Flashpoint didn't start", why)),
-        // What Play runs for a Flash game: Flashpoint's player, for as long as the game is open.
+        // What Play runs for a game of Flashpoint's: what starts it there, for as long as it's open.
         (Some("flashpoint"), [id]) => {
             return match flashpoint::run(id) {
                 Ok(status) => ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8),
