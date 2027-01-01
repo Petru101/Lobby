@@ -22,7 +22,7 @@ const KEEP_WITHIN: f64 = 3.0;
 
 /// The image shrunk to the card's size, as RGBA bytes.
 fn decode(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
-    let img = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
+    let img = crate::covers::read(path)?;
     let img = if img.width() > WIDTH || img.height() > HEIGHT { img.thumbnail(WIDTH, HEIGHT) } else { img };
     let rgba = img.to_rgba8();
     Some((rgba.width(), rgba.height(), rgba.into_raw()))

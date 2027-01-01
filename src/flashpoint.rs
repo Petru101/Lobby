@@ -22,6 +22,30 @@ pub const SIZE: &str = "514 MB to download, 2.6 GB once installed";
 const GAMES: &str = "https://download.flashpointarchive.org/gib-roms/Games/";
 const FILES: &str = "https://infinity.flashpointarchive.org/Flashpoint/Legacy/htdocs/";
 
+/// Its pictures of every game: a logo and a screenshot.
+const PICTURES: &str = "https://infinity.flashpointarchive.org/images/";
+/// At the end of a logo's address: the card made of it and the screenshot (`covers::flash_card`).
+const CARD: &str = "#card";
+
+fn picture(kind: &str, id: &str) -> String {
+    format!("{PICTURES}{kind}/{}/{}/{id}.png", &id[..2], &id[2..4])
+}
+
+pub fn screenshot(id: &str) -> String {
+    picture("Screenshots", id)
+}
+
+/// The cover Lobby makes for a game.
+pub fn cover(id: &str) -> String {
+    picture("Logos", id) + CARD
+}
+
+/// The logo and the screenshot such a cover is made of.
+pub fn cover_parts(url: &str) -> Option<(String, String)> {
+    let logo = url.strip_prefix(PICTURES)?.strip_suffix(CARD)?;
+    Some((format!("{PICTURES}{logo}"), format!("{PICTURES}{}", logo.replacen("Logos/", "Screenshots/", 1))))
+}
+
 pub fn dir() -> PathBuf {
     crate::store::dir().join("flashpoint")
 }

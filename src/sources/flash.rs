@@ -196,6 +196,7 @@ fn add_with(entries: &mut Vec<Entry>, downloaded: &[(&str, PathBuf)]) {
         let name = crate::library::plain(&e.name);
         if let Some(p) = PICKS.iter().find(|p| crate::library::plain(p.name) == name) {
             e.keys.push(p.key());
+            e.cover.get_or_insert_with(|| crate::flashpoint::cover(p.id));
         }
     }
     let own = |p: &Pick| entries.iter().any(|e| e.keys.contains(&p.key()));
@@ -207,6 +208,7 @@ fn entry(p: &Pick, here: bool) -> Entry {
     let mut e = Entry::new(Source::AppMenu, p.name);
     e.kind = if here { Kind::Game } else { Kind::Owned };
     e.keys.push(p.key());
+    e.cover = Some(crate::flashpoint::cover(p.id));
     e
 }
 

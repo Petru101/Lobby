@@ -5262,6 +5262,9 @@ impl Ui {
             text.append(&first);
         }
         text.append(&buttons);
+        if let Some(p) = crate::sources::flash::of_game(&game) {
+            text.append(&screenshot(crate::flashpoint::screenshot(p.id)));
+        }
         let top = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(24).build();
         top.append(&cover);
         top.append(&text);
@@ -6158,6 +6161,25 @@ fn when(t: u64) -> String {
         d if d < 30 => format!("{d} days ago"),
         _ => glib::DateTime::from_unix_local(t as i64).ok().and_then(|d| d.format("%-d %B %Y").ok()).map_or_else(String::new, |s| s.to_string()),
     }
+}
+
+/// A web picture of a game being played. Its place is kept free until it's here: the page doesn't
+/// grow once it's open.
+fn screenshot(url: String) -> gtk::Picture {
+    let picture = gtk::Picture::builder().content_fit(gtk::ContentFit::Contain).can_shrink(true).halign(gtk::Align::Start).height_request(230).margin_top(12).overflow(gtk::Overflow::Hidden).alternative_text("Screenshot").build();
+    picture.add_css_class("screenshot");
+    let p = picture.clone();
+    glib::spawn_future_local(async move {
+        let file = gio::spawn_blocking(move || crate::covers::web_copy(&url)).await.ok().flatten();
+        match file.and_then(|f| gdk::Texture::from_filename(f).ok()) {
+            Some(t) => {
+                p.set_width_request((230 * t.width() / t.height().max(1)).min(430));
+                p.set_paintable(Some(&t));
+            }
+            None => p.set_visible(false),
+        }
+    });
+    picture
 }
 
 /// The cover, or a tinted placeholder with the game's name (and icon, if it has one).
