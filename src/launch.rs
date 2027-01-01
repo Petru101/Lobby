@@ -95,6 +95,9 @@ fn plan_as_set_up(game: &Game) -> Plan {
         let here = game.kind == Kind::Game && crate::flashpoint::installed();
         return if here { own("Flashpoint", crate::flashpoint::command(p.id), None) } else { Plan::GetFlash(p) };
     }
+    if let Some(id) = crate::sources::flash::flashpoint_id(game) {
+        return own("Flashpoint", crate::flashpoint::command(id), None);
+    }
     if game.kind == Kind::Owned {
         if crate::install::steam_owned(game).is_some() {
             return Plan::Cannot("You own it on Steam; it isn't installed. Install opens Steam's install window for it.".into());

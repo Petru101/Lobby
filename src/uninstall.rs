@@ -104,8 +104,8 @@ pub fn describe(game: &Game, how: &How) -> String {
 }
 
 pub fn how(game: &Game) -> How {
-    if let Some(p) = crate::sources::flash::in_flashpoint(game) {
-        return match crate::flashpoint::files(std::iter::once(p.id)).pop() {
+    if let Some(id) = crate::sources::flash::flashpoint_id(game) {
+        return match crate::flashpoint::files(std::iter::once(id)).pop() {
             Some((_, file)) => How::Flashpoint(file),
             None => How::Not("It isn't downloaded: Flashpoint gets it when you play.".into()),
         };
@@ -360,8 +360,8 @@ fn uninstall_one(game: &Game, how: &How, all: &[Game], with_prefix: bool, severa
             return Ok(vec![if several { "Steam asks you to confirm, then uninstalls its Steam copy." } else { "Steam asks you to confirm, then uninstalls it." }.into()]);
         }
         How::Flashpoint(f) => {
-            let pick = crate::sources::flash::in_flashpoint(game).ok_or("It isn't a game of Flashpoint's.")?;
-            crate::flashpoint::delete(pick.id, f).map_err(|e| format!("Couldn't delete {}: {e}", f.display()))?;
+            let id = crate::sources::flash::flashpoint_id(game).ok_or("It isn't a game of Flashpoint's.")?;
+            crate::flashpoint::delete(id, f).map_err(|e| format!("Couldn't delete {}: {e}", f.display()))?;
             return Ok(vec![format!("✓ Deleted {}. Its saves stay, for when you play it again.", f.display())]);
         }
         How::Not(why) => return Err(why.clone()),

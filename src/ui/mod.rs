@@ -534,6 +534,10 @@ struct Ui {
     steam_watch: RefCell<HashMap<std::path::PathBuf, gio::FileMonitor>>,
     steam_installed: RefCell<std::collections::BTreeSet<u32>>,
     steam_looking: Cell<bool>,
+    /// The games in Flashpoint (`flashpoint::kept`), and its folders watched for new ones.
+    flashpoint_watch: RefCell<Vec<gio::FileMonitor>>,
+    flashpoint_games: RefCell<Vec<String>>,
+    flashpoint_looking: Cell<bool>,
     /// How many scans have started.
     scans: Cell<u32>,
     /// Games uninstalled, each with `scans` then: a scan begun before may still list it, and
@@ -711,7 +715,7 @@ fn build(app: &adw::Application) {
     toasts.set_child(Some(&toolbar));
     window.set_content(Some(&toasts));
 
-    let ui = Rc::new(Ui { window: window.clone(), count, toasts, stack, flow: flow.clone(), search: search.clone(), rescan_button: rescan_button.clone(), lib: RefCell::new(Library::load().unwrap_or_default()), sort_keys: RefCell::default(), fills: Cell::new(0), later: RefCell::default(), cards: RefCell::default(), recent_cards: RefCell::default(), recent_order: RefCell::default(), busy_asked: Cell::new(false), busy_turn: Cell::new(0), page: Cell::new(Page::Installed), origin: Cell::new(Origin::All), online_info: online_info.clone(), leftovers: RefCell::default(), leftover_banner: leftover_banner.clone(), closed: RefCell::default(), closed_banner: closed_banner.clone(), read_only_banner: read_only_banner.clone(), online_warnings: RefCell::default(), failures_seen: Cell::new(crate::store::now()), opened: crate::store::now(), steam_shown: RefCell::default(), steam_log: Cell::new((0, 0)), offer_leftover: RefCell::default(), pages: RefCell::default(), pad_return: RefCell::default(), pad_closing: Cell::new(false), pad_pending: Cell::new(None), origins: RefCell::default(), sort: Cell::new(Sort::load()), facts: RefCell::default(), values: RefCell::default(), recent: recent.clone(), recent_box: recent_box.clone(), recent_shown: RefCell::default(), measuring: Cell::new(false), show: Cell::new(Show::load()), running: RefCell::default(), run_widgets: RefCell::default(), looking_for_running: Cell::new(false), scanning: Cell::new(false), scan_again: Cell::new(false), refreshing_stores: Cell::new(false), free_button: free_button.clone(), installing: RefCell::default(), bars: RefCell::default(), just_installed: RefCell::default(), downloading: RefCell::default(), looking_for_downloads: Cell::new(false), asked_apparmor: Cell::new(false), steam_watch: RefCell::default(), steam_installed: RefCell::default(), steam_looking: Cell::new(false), scans: Cell::new(0), uninstalled: RefCell::default(), deleting: RefCell::default(), saves_offered: RefCell::default(), open_page: RefCell::default(), page_buttons: RefCell::default(), download_rows: RefCell::default(), busy, busy_label, busy_spinner });
+    let ui = Rc::new(Ui { window: window.clone(), count, toasts, stack, flow: flow.clone(), search: search.clone(), rescan_button: rescan_button.clone(), lib: RefCell::new(Library::load().unwrap_or_default()), sort_keys: RefCell::default(), fills: Cell::new(0), later: RefCell::default(), cards: RefCell::default(), recent_cards: RefCell::default(), recent_order: RefCell::default(), busy_asked: Cell::new(false), busy_turn: Cell::new(0), page: Cell::new(Page::Installed), origin: Cell::new(Origin::All), online_info: online_info.clone(), leftovers: RefCell::default(), leftover_banner: leftover_banner.clone(), closed: RefCell::default(), closed_banner: closed_banner.clone(), read_only_banner: read_only_banner.clone(), online_warnings: RefCell::default(), failures_seen: Cell::new(crate::store::now()), opened: crate::store::now(), steam_shown: RefCell::default(), steam_log: Cell::new((0, 0)), offer_leftover: RefCell::default(), pages: RefCell::default(), pad_return: RefCell::default(), pad_closing: Cell::new(false), pad_pending: Cell::new(None), origins: RefCell::default(), sort: Cell::new(Sort::load()), facts: RefCell::default(), values: RefCell::default(), recent: recent.clone(), recent_box: recent_box.clone(), recent_shown: RefCell::default(), measuring: Cell::new(false), show: Cell::new(Show::load()), running: RefCell::default(), run_widgets: RefCell::default(), looking_for_running: Cell::new(false), scanning: Cell::new(false), scan_again: Cell::new(false), refreshing_stores: Cell::new(false), free_button: free_button.clone(), installing: RefCell::default(), bars: RefCell::default(), just_installed: RefCell::default(), downloading: RefCell::default(), looking_for_downloads: Cell::new(false), asked_apparmor: Cell::new(false), steam_watch: RefCell::default(), steam_installed: RefCell::default(), steam_looking: Cell::new(false), flashpoint_watch: RefCell::default(), flashpoint_games: RefCell::default(), flashpoint_looking: Cell::new(false), scans: Cell::new(0), uninstalled: RefCell::default(), deleting: RefCell::default(), saves_offered: RefCell::default(), open_page: RefCell::default(), page_buttons: RefCell::default(), download_rows: RefCell::default(), busy, busy_label, busy_spinner });
 
     let mut group: Option<gtk::ToggleButton> = None;
     for (page, name, label, tip) in Page::ALL {
@@ -1557,7 +1561,7 @@ impl Ui {
         let text = format!(
             "This page is a list of free games worth trying. They aren't installed: nothing is downloaded until you choose to play one. The ones you've downloaded are on the Installed page too.\n\n\
              The Flash games are old browser games, picked by hand. They play in Flashpoint, a free archive that keeps them working. {flashpoint}\n\n\
-             Flashpoint has about 200,000 more games and animations. {open} Flashpoint Archive from your app menu to look through them.\n\n\
+             Flashpoint has about 200,000 more games and animations. {open} Flashpoint Archive from your app menu to look through them. Most Flash games you play there show up in Lobby too, on the Installed page.\n\n\
              Roblox isn't a Flash game: it plays through Sober, a free app Lobby can install."
         );
         let alert = adw::AlertDialog::new(Some("About these games"), None);
@@ -2760,6 +2764,7 @@ impl Ui {
                     u.downloading.replace(gio::spawn_blocking(still_downloading(&games)).await.unwrap_or_default());
                     u.fill();
                     u.watch_steam();
+                    u.watch_flashpoint();
                     u.find_leftovers();
                     // Lutris's, Faugus's and Steam shortcuts' games become Lobby's own (shown as
                     // such after a rescan), and app-menu entries start games as Play does.
@@ -2818,6 +2823,47 @@ impl Ui {
             });
             self.steam_watch.borrow_mut().insert(dir, monitor);
         }
+    }
+
+    /// Looks for games again when one was played or deleted in Flashpoint itself. Its catalogue
+    /// changes for other reasons too: only when its list of games did.
+    fn watch_flashpoint(self: &Rc<Self>) {
+        if !self.flashpoint_watch.borrow().is_empty() {
+            return;
+        }
+        for dir in crate::flashpoint::watched() {
+            let Ok(monitor) = gio::File::for_path(&dir).monitor_directory(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE) else { continue };
+            let u = Rc::downgrade(self);
+            monitor.connect_changed(move |_, file, _, _| {
+                // Not flashpoint.sqlite-shm: reading the catalogue changes it.
+                let ours = file.basename().is_some_and(|n| n.to_string_lossy().ends_with(".zip") || n == Path::new("flashpoint.sqlite-wal") || n == Path::new("flashpoint.sqlite"));
+                if let Some(u) = u.upgrade().filter(|_| ours) {
+                    u.flashpoint_changed();
+                }
+            });
+            self.flashpoint_watch.borrow_mut().push(monitor);
+        }
+        let u = self.clone();
+        glib::spawn_future_local(async move {
+            u.flashpoint_games.replace(gio::spawn_blocking(flashpoint_ids).await.unwrap_or_default());
+        });
+    }
+
+    fn flashpoint_changed(self: &Rc<Self>) {
+        if self.flashpoint_looking.replace(true) {
+            return;
+        }
+        let u = self.clone();
+        glib::spawn_future_local(async move {
+            glib::timeout_future_seconds(3).await;
+            u.flashpoint_looking.set(false);
+            let Ok(now) = gio::spawn_blocking(flashpoint_ids).await else { return };
+            crate::log::line(&format!("Flashpoint changed: {} games there", now.len()));
+            if now != *u.flashpoint_games.borrow() {
+                u.flashpoint_games.replace(now);
+                u.rescan();
+            }
+        });
     }
 
     fn steam_changed(self: &Rc<Self>) {
@@ -3293,6 +3339,7 @@ impl Ui {
                 row.set_subtitle(match how {
                     How::Steam(_) => "Steam uninstalls it (it asks first).",
                     How::Found(_) => "Lobby found it on your drive: deletes its folder, its app-menu entry, and if you like its Windows setup.",
+                    How::Flashpoint(_) if crate::sources::flash::of_game(&game).is_none() => "Deletes the game's file from Flashpoint. Its saves stay, and playing it in Flashpoint brings it back.",
                     How::Flashpoint(_) => "Deletes the game's file from Flashpoint. Its saves stay, and Play downloads it again.",
                     _ => "Deletes its files, its app-menu entry, and if you like its Windows setup.",
                 });
@@ -3340,7 +3387,8 @@ impl Ui {
         let body = if parts.len() > 1 {
             format!("It's here {}: {}.", times(parts.len()), parts.iter().map(|(_, h)| copy_line(h)).collect::<Vec<_>>().join("; "))
         } else if matches!(parts.as_slice(), [(_, crate::uninstall::How::Flashpoint(_))]) {
-            "Its file is deleted from Flashpoint. Its saves stay, and Play downloads it again.".into()
+            let back = if crate::sources::flash::of_game(&game).is_some() { "Play downloads it again" } else { "playing it in Flashpoint brings it back" };
+            format!("Its file is deleted from Flashpoint. Its saves stay, and {back}.")
         } else {
             format!("Its files in {folder} are deleted.")
         };
@@ -5160,8 +5208,10 @@ impl Ui {
         let name = gtk::Label::builder().label(&game.name).wrap(true).xalign(0.0).build();
         name.add_css_class("title-1");
         let pick = crate::sources::flash::in_flashpoint(&game);
+        let flash_id = crate::sources::flash::flashpoint_id(&game);
         let found_in = match (crate::sources::apps::wanted(&game), pick) {
             (_, Some(p)) => format!("By {}. {}", p.by, p.about),
+            _ if flash_id.is_some() => flash_id.and_then(crate::flashpoint::by).map(|by| format!("By {by}. ")).unwrap_or_default() + "You got it in Flashpoint.",
             (Some(app), _) => format!("Free: plays in {}, an app from Flathub. {}", app.app, app.warning),
             _ => format!("Found in: {}", game.found_in()),
         };
@@ -5291,8 +5341,8 @@ impl Ui {
             text.append(&first);
         }
         text.append(&buttons);
-        if let Some(p) = crate::sources::flash::of_game(&game) {
-            text.append(&screenshot(crate::flashpoint::screenshot(p.id)));
+        if let Some(id) = crate::sources::flash::of_game(&game).map(|p| p.id).or(flash_id) {
+            text.append(&screenshot(crate::flashpoint::screenshot(id)));
         }
         let top = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(24).build();
         top.append(&cover);
@@ -6285,7 +6335,7 @@ fn origin(g: &Game) -> String {
     if let Some(app) = crate::sources::apps::wanted(g) {
         return format!("Free · plays in {}", app.app);
     }
-    if crate::sources::flash::in_flashpoint(g).is_some() {
+    if crate::sources::flash::flashpoint_id(g).is_some() {
         return "Flash · Flashpoint".into();
     }
     if g.kind == Kind::Owned {
@@ -6322,6 +6372,10 @@ fn origin(g: &Game) -> String {
     };
     // Found artwork says nothing about where the game is.
     s.iter().find(|&&src| src != Source::Artwork).or(s.first()).map(|&src| label(src).to_string()).unwrap_or_default()
+}
+
+fn flashpoint_ids() -> Vec<String> {
+    crate::flashpoint::kept().into_iter().map(|k| k.id).collect()
 }
 
 fn card(ui: &Rc<Ui>, g: &Game) -> gtk::FlowBoxChild {

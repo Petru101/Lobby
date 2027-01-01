@@ -20,8 +20,13 @@ pub struct Pick {
 
 impl Pick {
     fn key(&self) -> Key {
-        Key::Store("flash".into(), self.slug.into())
+        key(self.slug)
     }
+}
+
+/// A Flash game's key: a pick's slug, or any other's id in Flashpoint.
+fn key(what: &str) -> Key {
+    Key::Store("flash".into(), what.into())
 }
 
 const fn pick(name: &'static str, slug: &'static str, id: &'static str, by: &'static str, about: &'static str) -> Pick {
@@ -168,6 +173,18 @@ pub fn in_flashpoint(game: &Game) -> Option<&'static Pick> {
     of_game(game).filter(|_| !game.entries.iter().any(|e| of_entry(e).is_some() && e.program.is_some()))
 }
 
+/// The id in Flashpoint of a game that plays there: a pick, or one someone got in Flashpoint
+/// itself (`flashpoint::kept`).
+pub fn flashpoint_id(game: &Game) -> Option<&str> {
+    if of_game(game).is_some() {
+        return in_flashpoint(game).map(|p| p.id);
+    }
+    game.entries.iter().filter(|e| e.program.is_none()).flat_map(|e| &e.keys).find_map(|k| match k {
+        Key::Store(s, id) if s == "flash" && crate::flashpoint::is_id(id) => Some(id.as_str()),
+        _ => None,
+    })
+}
+
 /// Marks a pick just downloaded as a game that's here, as the next scan finds it.
 pub fn is_here(game: &mut Game) {
     game.kind = Kind::Game;
@@ -180,15 +197,26 @@ fn is_swf(program: &Path) -> bool {
     program.extension().is_some_and(|x| x.eq_ignore_ascii_case("swf"))
 }
 
-/// A Flash game: one of the picks, or a .swf on this computer.
+/// A Flash game: one of the picks or Flashpoint's, or a .swf on this computer.
 pub fn is_flash(game: &Game) -> bool {
-    of_game(game).is_some() || game.program().is_some_and(is_swf)
+    of_game(game).is_some() || flashpoint_id(game).is_some() || game.program().is_some_and(is_swf)
 }
 
 /// Adds the picks to what a scan found: games once Flashpoint has downloaded them, offers until
 /// then. One that's already here as a .swf of the same name is that game, not a second card.
+/// Then the games someone got in Flashpoint itself.
 pub fn add(entries: &mut Vec<Entry>) {
     add_with(entries, &crate::flashpoint::files(PICKS.iter().map(|p| p.id)));
+    add_kept(entries, crate::flashpoint::kept());
+}
+
+fn add_kept(entries: &mut Vec<Entry>, kept: Vec<crate::flashpoint::Kept>) {
+    for k in kept.into_iter().filter(|k| !PICKS.iter().any(|p| p.id == k.id)) {
+        let mut e = Entry::new(Source::AppMenu, &k.name);
+        e.keys.push(key(&k.id));
+        e.cover = Some(crate::flashpoint::cover(&k.id));
+        entries.push(e);
+    }
 }
 
 fn add_with(entries: &mut Vec<Entry>, downloaded: &[(&str, PathBuf)]) {
@@ -207,7 +235,8 @@ fn add_with(entries: &mut Vec<Entry>, downloaded: &[(&str, PathBuf)]) {
 fn entry(p: &Pick, here: bool) -> Entry {
     let mut e = Entry::new(Source::AppMenu, p.name);
     e.kind = if here { Kind::Game } else { Kind::Owned };
-    e.keys.push(p.key());
+    // Its id too: one someone had from Flashpoint before it was a pick stays that game.
+    e.keys.extend([p.key(), key(p.id)]);
     e.cover = Some(crate::flashpoint::cover(p.id));
     e
 }
@@ -223,6 +252,20 @@ mod tests {
             assert!(!crate::library::not_a_game(p.name), "{} would be dropped from the library", p.name);
             assert!(PICKS[..i].iter().all(|q| q.slug != p.slug && q.id != p.id && crate::library::plain(q.name) != crate::library::plain(p.name)), "{} twice", p.name);
         }
+    }
+
+    #[test]
+    fn games_from_flashpoint_itself() {
+        let kept = |name: &str, id: &str| crate::flashpoint::Kept { id: id.into(), name: name.into() };
+        let (bloons, qwop) = ("fe4ad6ce-74ab-4756-8ca3-0d0a755d2c16", PICKS.iter().find(|p| p.name == "QWOP").unwrap().id);
+        let mut entries = Vec::new();
+        add_with(&mut entries, &[(qwop, "/f/qwop.zip".into())]);
+        add_kept(&mut entries, vec![kept("Bloons", bloons), kept("QWOP", qwop)]);
+        let games = crate::library::merge(entries, &[]);
+        assert_eq!(games.len(), PICKS.len() + 1);
+        let g = games.iter().find(|g| g.name == "Bloons").unwrap();
+        assert_eq!((g.kind, flashpoint_id(g), is_flash(g), of_game(g)), (Kind::Game, Some(bloons), true, None));
+        assert_eq!(flashpoint_id(games.iter().find(|g| g.name == "QWOP").unwrap()), Some(qwop));
     }
 
     #[test]

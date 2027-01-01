@@ -838,7 +838,7 @@ fn game_folders(game: &Game, env: &[(String, String)], words: &[String], cwd: Op
         add(dir.to_path_buf(), &mut out);
     }
     // Flashpoint keeps what a Flash game loads, and its catalogue, in its own folder.
-    if crate::sources::flash::in_flashpoint(game).is_some() {
+    if crate::sources::flash::flashpoint_id(game).is_some() {
         add(crate::flashpoint::dir(), &mut out);
     }
     for f in &game.protection.folders {

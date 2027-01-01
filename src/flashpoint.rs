@@ -169,6 +169,10 @@ struct Listed {
     zip: Option<(String, u64, String)>,
     /// What its Flash player opens.
     address: String,
+    title: String,
+    by: String,
+    /// A game (not an animation) that the player Lobby starts opens as it is.
+    ours: bool,
 }
 
 fn catalogue() -> Result<rusqlite::Connection, String> {
@@ -177,7 +181,9 @@ fn catalogue() -> Result<rusqlite::Connection, String> {
 
 fn listed(db: &rusqlite::Connection, id: &str) -> Result<Listed, String> {
     // A game's file is named after when it was added, in milliseconds.
-    let sql = "SELECT g.launchCommand, d.launchCommand, d.size, d.sha256, strftime('%s', d.dateAdded), substr(d.dateAdded, 20)
+    let sql = "SELECT g.launchCommand, d.launchCommand, d.size, d.sha256, strftime('%s', d.dateAdded), substr(d.dateAdded, 20),
+               g.title, g.developer, g.library = 'arcade' AND coalesce(d.parameters, '') = '' AND
+               replace(coalesce(nullif(d.applicationPath, ''), g.applicationPath), '/', '\\') = 'FPSoftware\\Flash\\flashplayer_32_sa.exe'
                FROM game g LEFT JOIN game_data d ON d.id = g.activeDataId WHERE g.id = ?1";
     db.query_row(sql, [id], |r| {
         let (own, packed, size, sha, seconds, rest): (String, Option<String>, Option<u64>, Option<String>, Option<String>, Option<String>) = (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?);
@@ -185,7 +191,9 @@ fn listed(db: &rusqlite::Connection, id: &str) -> Result<Listed, String> {
             (Some(s), Some(sha)) => Some((format!("{id}-{s}{}.zip", milliseconds(&rest.unwrap_or_default())), size.unwrap_or(0), sha)),
             _ => None,
         };
-        Ok(Listed { zip, address: packed.filter(|a| !a.is_empty()).unwrap_or(own) })
+        let address = packed.filter(|a| !a.is_empty()).unwrap_or(own).trim().trim_matches('"').to_string();
+        let ours = r.get::<_, Option<bool>>(8)?.unwrap_or(false) && address.starts_with("http");
+        Ok(Listed { zip, address, title: r.get(6)?, by: r.get::<_, Option<String>>(7)?.unwrap_or_default(), ours })
     })
     .map_err(|e| format!("Flashpoint's catalogue doesn't have it ({e})."))
 }
@@ -214,13 +222,66 @@ fn whole(file: &Path) -> bool {
     fs::metadata(file).is_ok_and(|m| m.is_file() && m.len() > 0)
 }
 
-/// Each of these games' file, for the ones downloaded already.
+/// Each of these games' file, for the ones downloaded already. An older one's stays empty until
+/// Flashpoint is closed, when it was played there: `fetch` gets it whole before it starts.
 pub fn files<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<(&'a str, PathBuf)> {
     if !installed() {
         return Vec::new();
     }
     let Ok(db) = catalogue() else { return Vec::new() };
-    ids.filter_map(|id| Some((id, file_of(&listed(&db, id).ok()?).filter(|f| whole(f))?))).collect()
+    ids.filter_map(|id| Some((id, file_of(&listed(&db, id).ok()?).filter(|f| f.is_file())?))).collect()
+}
+
+/// A game someone got in Flashpoint itself: its id and name.
+pub struct Kept {
+    pub id: String,
+    pub name: String,
+}
+
+/// The games in Flashpoint that Lobby can start, whoever downloaded them: playing one in
+/// Flashpoint keeps its file (Data/Games), or for an older one notes when it was played.
+pub fn kept() -> Vec<Kept> {
+    if !installed() {
+        return Vec::new();
+    }
+    let Ok(db) = catalogue() else { return Vec::new() };
+    let mut ids: Vec<String> = fs::read_dir(dir().join("Data/Games")).into_iter().flatten().flatten().filter_map(|e| id_in(&e.file_name().to_string_lossy())).collect();
+    ids.extend(played(&db).unwrap_or_default());
+    ids.sort();
+    ids.dedup();
+    ids.into_iter()
+        .filter_map(|id| {
+            let game = listed(&db, &id).ok().filter(|g| g.ours && !g.title.trim().is_empty())?;
+            file_of(&game).filter(|f| f.is_file())?;
+            Some(Kept { id, name: game.title.trim().to_string() })
+        })
+        .collect()
+}
+
+/// The id at the start of a game file's name (<id>-<when>.zip).
+fn id_in(file: &str) -> Option<String> {
+    let (id, rest) = (file.get(..36)?, file.get(36..)?);
+    (is_id(id) && rest.starts_with('-') && rest.ends_with(".zip")).then(|| id.to_string())
+}
+
+/// Whether a word is a game's id in Flashpoint.
+pub fn is_id(word: &str) -> bool {
+    word.len() == 36 && word.bytes().all(|b| b == b'-' || b.is_ascii_hexdigit())
+}
+
+fn played(db: &rusqlite::Connection) -> rusqlite::Result<Vec<String>> {
+    db.prepare("SELECT id FROM game WHERE library = 'arcade' AND lastPlayed > ''")?.query_map([], |r| r.get(0))?.collect()
+}
+
+/// Who made a game, as Flashpoint has it.
+pub fn by(id: &str) -> Option<String> {
+    listed(&catalogue().ok()?, id).ok().map(|g| g.by.trim().to_string()).filter(|b| !b.is_empty())
+}
+
+/// What changes when a game is played or deleted in Flashpoint: the games' folder, and its
+/// catalogue's.
+pub fn watched() -> Vec<PathBuf> {
+    if installed() { vec![dir().join("Data/Games"), dir().join("Data")] } else { Vec::new() }
 }
 
 /// Downloads a game's file into Flashpoint, unless it's there.
@@ -324,7 +385,17 @@ fn setup(id: &str) -> Result<PathBuf, String> {
 /// Deletes a game: its file, and its own Windows settings. Its saves stay.
 pub fn delete(id: &str, file: &Path) -> std::io::Result<()> {
     let _ = fs::remove_dir_all(setup_dir(id));
-    fs::remove_file(file)
+    fs::remove_file(file)?;
+    // Flashpoint downloads it again only when its catalogue says it isn't there.
+    if let Err(e) = rusqlite::Connection::open(dir().join("Data/flashpoint.sqlite")).and_then(|db| not_there(&db, id)) {
+        crate::log::line(&format!("Flashpoint's catalogue, {id} deleted: {e}"));
+    }
+    Ok(())
+}
+
+fn not_there(db: &rusqlite::Connection, id: &str) -> rusqlite::Result<usize> {
+    db.busy_timeout(Duration::from_secs(3))?;
+    db.execute("UPDATE game_data SET presentOnDisk = 0, path = NULL WHERE gameId = ?1 AND presentOnDisk = 1", [id])
 }
 
 /// Stopped when dropped, however the game ends.
@@ -437,18 +508,33 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_id_in_a_files_name() {
+        let id = "fe4ad6ce-74ab-4756-8ca3-0d0a755d2c16";
+        assert_eq!(id_in(&format!("{id}-1698785891168.zip")).as_deref(), Some(id));
+        assert_eq!(id_in(&format!("{id}-1698785891168.part-12")), None);
+        assert_eq!(id_in("readme.zip"), None);
+    }
+
+    #[test]
     fn names_a_games_file_by_the_millisecond() {
         let db = rusqlite::Connection::open_in_memory().unwrap();
         db.execute_batch(
-            "CREATE TABLE game (id, launchCommand, activeDataId); CREATE TABLE game_data (id, launchCommand, size, sha256, dateAdded);
-             INSERT INTO game VALUES ('a', '', 1), ('b', 'http://x.com/b.swf', NULL), ('c', '', 2);
-             INSERT INTO game_data VALUES (1, 'http://x.com/a.swf', 5, 'AB', '2022-01-16T03:44:37.063Z'), (2, 'http://x.com/c.swf', 5, 'AB', '2022-01-16 03:44:37');",
+            r#"CREATE TABLE game (id, launchCommand, activeDataId, title, developer, library, applicationPath, lastPlayed);
+             CREATE TABLE game_data (id, gameId, launchCommand, size, sha256, dateAdded, parameters, applicationPath, presentOnDisk, path);
+             INSERT INTO game VALUES ('a', '', 1, 'A', 'Ann', 'arcade', '', NULL), ('b', 'http://x.com/b.swf', NULL, 'B', NULL, 'arcade', 'FPSoftware\Flash\flashplayer_32_sa.exe', '2027-01-01'),
+             ('c', '', 2, 'C', '', 'theatre', '', '2027-01-01');
+             INSERT INTO game_data VALUES (1, 'a', '"http://x.com/a.swf" ', 5, 'AB', '2022-01-16T03:44:37.063Z', NULL, 'FPSoftware/Flash/flashplayer_32_sa.exe', 1, 'a.zip'),
+             (2, 'c', 'http://x.com/c.html', 5, 'AB', '2022-01-16 03:44:37', '', 'FPSoftware\fpnavigator-portable\FPNavigator.exe', 0, NULL);"#,
         )
         .unwrap();
         let a = listed(&db, "a").unwrap();
         assert_eq!((a.zip.unwrap().0.as_str(), a.address.as_str()), ("a-1642304677063.zip", "http://x.com/a.swf"));
         let b = listed(&db, "b").unwrap();
         assert!(b.zip.is_none() && b.address == "http://x.com/b.swf");
+        // The ones Lobby can start: not an animation, nor one that needs Flashpoint's browser.
+        assert_eq!(["a", "b", "c"].map(|id| listed(&db, id).unwrap().ours), [true, true, false]);
+        assert_eq!(played(&db).unwrap(), ["b"]);
+        assert_eq!((not_there(&db, "a").unwrap(), not_there(&db, "a").unwrap()), (1, 0));
         assert_eq!(listed(&db, "c").unwrap().zip.unwrap().0, "c-1642304677000.zip");
         assert!(listed(&db, "d").is_err());
     }
