@@ -4,6 +4,7 @@
 pub mod apps;
 pub(crate) mod downloads;
 pub mod faugus;
+pub mod flash;
 pub mod folders;
 mod gamefix;
 pub mod heroic;
@@ -83,6 +84,8 @@ pub fn scan(home: &Home) -> Found {
     // Names and covers for what came from itch.io.
     let itch = crate::log::timed("scan: itch.io", || itch::entries(home, &entries));
     entries.extend(itch);
+
+    flash::add(&mut entries);
 
     // Every prefix any source mentions, the usual places prefixes are kept, and the ones the
     // folder scan came across.

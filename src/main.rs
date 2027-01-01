@@ -939,6 +939,9 @@ fn install(query: &str) -> Result<(), String> {
         println!("{} is installed: lobby play \"{}\" starts it. {}", app.app, game.name, app.first_time_plain);
         return Ok(());
     }
+    if let Some(p) = sources::flash::offered(&game).filter(|p| p.install.is_none()) {
+        return Err(format!("{} isn't one Lobby may download: it plays in your browser, at {}.", game.name, p.page));
+    }
     println!("Installing {}…", game.name);
     let placed = install::place(&game, &progress_printer())?;
     ask_need(&game.name, &placed.target)?;

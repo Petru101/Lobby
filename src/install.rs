@@ -219,6 +219,16 @@ pub struct Placed {
 /// What the game needs to run (`launch::setup_need`) is asked about after this, before
 /// `set_up`.
 pub fn place(game: &Game, progress: &dyn Fn(f64)) -> Result<Placed, String> {
+    if let Some(p) = crate::sources::flash::offered(game) {
+        let zip = crate::sources::flash::download(p)?;
+        let unpacked = unpack_into_games(game, &zip);
+        let _ = fs::remove_file(&zip);
+        let folder = unpacked?;
+        // A Mac's zip: its copies of the files' names end in .swf too.
+        let _ = fs::remove_dir_all(folder.join("__MACOSX"));
+        let lines = vec![format!("✓ Downloaded it from {}'s site into {}.", p.by, folder.display())];
+        return Ok(Placed { target: folder, name: Some(game.name.clone()), lines, extras: Vec::new() });
+    }
     if game.kind == Kind::Owned {
         let (store, id) = owned_in(game).ok_or_else(|| format!("{} isn't owned in a store lobby is signed in to.", game.name))?;
         let folder = store.install(&id, progress)?;

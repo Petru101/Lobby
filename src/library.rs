@@ -64,7 +64,9 @@ pub enum Key {
     /// Heroic's runner (legendary, gog, nile, sideload) and app name.
     Heroic(String, String),
     /// A store (epic, gog, amazon) and the game's id there: on what the account owns, on
-    /// lobby's installs, and on other launchers' installs of the same game.
+    /// lobby's installs, and on other launchers' installs of the same game. Also "flash" and a
+    /// hand-picked Flash game (`sources::flash`): a new kind of key would make an older Lobby
+    /// take the saved library for unreadable and start an empty one.
     Store(String, String),
     /// Faugus's game id.
     Faugus(String),

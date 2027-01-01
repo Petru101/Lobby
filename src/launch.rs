@@ -88,6 +88,10 @@ fn plan_as_set_up(game: &Game) -> Plan {
     if let Some(app) = crate::sources::apps::wanted(game) {
         return Plan::Cannot(format!("It plays in {}, which isn't installed yet. Install gets it from Flathub.", app.app));
     }
+    if let Some(p) = crate::sources::flash::offered(game) {
+        let install = if p.install.is_some() { " Install downloads it instead, to play without the internet." } else { "" };
+        return Plan::Cannot(format!("It plays in your browser, at {}.{install}", p.page));
+    }
     if game.kind == Kind::Owned {
         if crate::install::steam_owned(game).is_some() {
             return Plan::Cannot("You own it on Steam; it isn't installed. Install opens Steam's install window for it.".into());

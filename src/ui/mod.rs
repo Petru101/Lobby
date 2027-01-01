@@ -161,14 +161,14 @@ impl Page {
         (Page::Installed, "installed", "Installed", "Games ready to play on this computer"),
         (Page::Library, "library", "Library", "Every game you have: installed, and owned on Epic or GOG but not installed (sign in with Accounts)"),
         (Page::Downloads, "downloads", "Downloads", "Downloaded but not installed yet"),
-        (Page::Online, "online", "Online", "Free online games that run here through an app of their own, like Roblox"),
+        (Page::Online, "online", "Online", "Free games to play online: Flash games in your browser, and Roblox through an app of its own"),
     ];
 
     fn wants(self, g: &Game) -> bool {
-        let online = crate::sources::apps::of_game(g).is_some();
+        let online = crate::sources::apps::of_game(g).is_some() || crate::sources::flash::of_game(g).is_some();
         match self {
             Page::Installed => g.kind == Kind::Game,
-            // An online game waiting to be installed is the Online page's, not something owned.
+            // An online game not installed is the Online page's, not something owned.
             Page::Library => g.kind == Kind::Game || (g.kind == Kind::Owned && !online),
             Page::Downloads => matches!(g.kind, Kind::Download | Kind::WrongSystem),
             Page::Online => online && matches!(g.kind, Kind::Game | Kind::Owned),
@@ -177,7 +177,7 @@ impl Page {
 }
 
 /// And where they're from, on any page. Each game is under one: a store's game under its store
-/// whoever installed it, else itch.io's, else Other.
+/// whoever installed it, else itch.io's, else Flash, else Other.
 #[derive(Clone, Copy, PartialEq)]
 enum Origin {
     All,
@@ -186,17 +186,19 @@ enum Origin {
     Gog,
     Amazon,
     Itch,
+    Flash,
     Other,
 }
 
 impl Origin {
-    const ALL: [(Origin, &'static str, &'static str, &'static str); 7] = [
+    const ALL: [(Origin, &'static str, &'static str, &'static str); 8] = [
         (Origin::All, "all", "All sources", "Games from everywhere"),
         (Origin::Steam, "steam", "Steam", "Steam's games"),
         (Origin::Epic, "epic", "Epic", "Epic Games Store games: installed by Lobby, Heroic or Lutris, found on your drives, or owned"),
         (Origin::Gog, "gog", "GOG", "GOG's games: installed by Lobby, Heroic or Lutris, found on your drives, or owned"),
         (Origin::Amazon, "amazon", "Amazon", "Amazon Games' games"),
         (Origin::Itch, "itch", "itch.io", "Games downloaded from itch.io"),
+        (Origin::Flash, "flash", "Flash", "Flash games: a hand-picked list to play online, and the ones on this computer"),
         (Origin::Other, "other", "Other", "Other launchers (Lutris, Faugus, Steam shortcuts, the app menu, gamefix) and games found on your drives"),
     ];
 
@@ -213,6 +215,8 @@ impl Origin {
             Origin::Amazon
         } else if has(&[Source::Itch]) {
             Origin::Itch
+        } else if crate::sources::flash::is_flash(g) {
+            Origin::Flash
         } else {
             Origin::Other
         }
@@ -1024,8 +1028,8 @@ fn snapshot_for_checking(ui: &Rc<Ui>) {
         while u.scanning.get() {
             glib::timeout_future(std::time::Duration::from_millis(200)).await;
         }
-        // LOBBY_SNAPSHOT_PAGE=installed|library|downloads, LOBBY_SNAPSHOT_SOURCE=steam|epic|gog|
-        // amazon|itch|other: pressed as the user would.
+        // LOBBY_SNAPSHOT_PAGE=installed|library|downloads|online, LOBBY_SNAPSHOT_SOURCE=steam|epic|gog|
+        // amazon|itch|flash|other: pressed as the user would.
         if let Ok(name) = std::env::var("LOBBY_SNAPSHOT_PAGE") {
             let pages = u.window.content().and_then(|c| find_named(&c, &name)).and_downcast::<gtk::ToggleButton>();
             pages.inspect(|b| b.set_active(true));
@@ -2944,6 +2948,11 @@ impl Ui {
         self.installing.borrow().iter().any(|(i, ..)| i == id)
     }
 
+    /// Opens the page a Flash game plays on.
+    fn play_online(&self, pick: &crate::sources::flash::Pick) {
+        gtk::UriLauncher::new(pick.page).launch(Some(&self.window), gio::Cancellable::NONE, |_| {});
+    }
+
     /// Unpacks or installs a download, or downloads a game owned in a store, sets it up with
     /// gamefix, then looks for games again, so it shows as installed. The card shows how far
     /// it is meanwhile.
@@ -2978,7 +2987,9 @@ impl Ui {
             });
             return;
         }
-        if game.kind == Kind::Owned {
+        if let Some(p) = crate::sources::flash::offered(&game) {
+            self.toast(&format!("Downloading {} from {}'s site…", game.name, p.by));
+        } else if game.kind == Kind::Owned {
             let store = crate::install::owned_in(&game).map_or("the store", |(s, _)| s.name());
             self.toast(&format!("Downloading {} from {store}…", game.name));
         } else {
@@ -5084,9 +5095,11 @@ impl Ui {
         cover.set_valign(gtk::Align::Start);
         let name = gtk::Label::builder().label(&game.name).wrap(true).xalign(0.0).build();
         name.add_css_class("title-1");
-        let found_in = match crate::sources::apps::wanted(&game) {
-            Some(app) => format!("Free: plays in {}, an app from Flathub. {}", app.app, app.warning),
-            None => format!("Found in: {}", game.found_in()),
+        let pick = crate::sources::flash::offered(&game);
+        let found_in = match (crate::sources::apps::wanted(&game), pick) {
+            (_, Some(p)) => format!("By {}. {}", p.by, p.about),
+            (Some(app), _) => format!("Free: plays in {}, an app from Flathub. {}", app.app, app.warning),
+            _ => format!("Found in: {}", game.found_in()),
         };
         let found = gtk::Label::builder().label(found_in).wrap(true).xalign(0.0).build();
         found.add_css_class("dim-label");
@@ -5095,16 +5108,30 @@ impl Ui {
         let dialog_slot: Rc<RefCell<Option<adw::Dialog>>> = Rc::default();
         let download = matches!(game.kind, Kind::Download | Kind::Owned);
         let coming = self.downloading.borrow().contains(&game.id);
-        let play = gtk::Button::builder().label(if coming { "Still downloading" } else if download { "Install" } else { "Play" }).halign(gtk::Align::Start).build();
+        let play_label = if coming { "Still downloading" } else if pick.is_some() { "Play online" } else if download { "Install" } else { "Play" };
+        let play = gtk::Button::builder().label(play_label).halign(gtk::Align::Start).build();
         play.add_css_class("pill");
         play.add_css_class("suggested-action");
         play.set_sensitive(!coming && (download || !matches!(plan, Plan::Cannot(_)) || self.is_running(&game.id)));
-        self.page_button(&game.id, &play, if coming { "Still downloading" } else if download { "Install" } else { "Play" });
+        self.page_button(&game.id, &play, play_label);
         if !download {
             self.run_widgets.borrow_mut().push((game.id.clone(), None, play.downgrade(), true));
         }
         let buttons = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(12).margin_top(12).build();
         buttons.append(&play);
+        if pick.is_some_and(|p| p.install.is_some()) {
+            let b = gtk::Button::builder().label("Install").tooltip_text("Download it from its author's site, to play without the internet").build();
+            b.add_css_class("pill");
+            self.page_button(&game.id, &b, "Install");
+            buttons.append(&b);
+            let (u, d, id) = (self.clone(), dialog_slot.clone(), game.id.clone());
+            b.connect_clicked(move |_| {
+                if let Some(d) = d.borrow().as_ref() {
+                    d.close();
+                }
+                u.install(&id);
+            });
+        }
         // In a Steam library Steam doesn't use, and not installed in Steam's own.
         let stray = stray_steam_copy(&game);
         if let Some((folder, appid)) = stray.clone() {
@@ -5174,6 +5201,9 @@ impl Ui {
             row("Update", &if version.is_empty() { "A newer version is ready to download.".to_string() } else { format!("Version {version} is ready to download.") });
         }
         row("How it starts", &plan.describe());
+        if let Some(i) = pick.and_then(|p| p.install.as_ref()) {
+            row("Licence", i.licence);
+        }
         // Where it is first; then the program as a person knows it (not an Unreal game's
         // Shipping build three folders down).
         if let Some(f) = &folder {
@@ -5323,7 +5353,11 @@ impl Ui {
             if !u.is_running(&id) {
                 d.close();
             }
-            if download { u.install(&id) } else { u.play_or_stop(&id) }
+            match pick {
+                Some(p) => u.play_online(p),
+                None if download => u.install(&id),
+                None => u.play_or_stop(&id),
+            }
         });
         let u = self.clone();
         let d = dialog.clone();
@@ -6185,6 +6219,9 @@ fn origin(g: &Game) -> String {
     if let Some(app) = crate::sources::apps::wanted(g) {
         return format!("Free · plays in {}", app.app);
     }
+    if crate::sources::flash::offered(g).is_some() {
+        return "Flash · online".into();
+    }
     if g.kind == Kind::Owned {
         let store = if crate::install::steam_owned(g).is_some() { "Steam" } else { crate::install::owned_in(g).map_or("A store", |(s, _)| s.name()) };
         return format!("{store} · not installed");
@@ -6223,9 +6260,10 @@ fn origin(g: &Game) -> String {
 
 fn card(ui: &Rc<Ui>, g: &Game) -> gtk::FlowBoxChild {
     let cover = cover_widget(g, 180, 270);
-    // Play, or Install for a download.
+    // Play, or Install for a download (a Flash game not here plays on its page).
     let download = matches!(g.kind, Kind::Download | Kind::Owned);
-    let (icon, tip) = if download { ("folder-download-symbolic", format!("Install {}", g.name)) } else { ("media-playback-start-symbolic", format!("Play {}", g.name)) };
+    let online = crate::sources::flash::offered(g);
+    let (icon, tip) = if online.is_some() { ("media-playback-start-symbolic", format!("Play {} in your browser", g.name)) } else if download { ("folder-download-symbolic", format!("Install {}", g.name)) } else { ("media-playback-start-symbolic", format!("Play {}", g.name)) };
     let play = gtk::Button::builder().icon_name(icon).tooltip_text(tip).halign(gtk::Align::End).valign(gtk::Align::End).margin_end(10).margin_bottom(10).build();
     play.add_css_class("circular");
     play.add_css_class("suggested-action");
@@ -6241,7 +6279,11 @@ fn card(ui: &Rc<Ui>, g: &Game) -> gtk::FlowBoxChild {
     }
     let u = ui.clone();
     let id = g.id.clone();
-    play.connect_clicked(move |_| if download { u.install(&id) } else { u.play_or_stop(&id) });
+    play.connect_clicked(move |_| match online {
+        Some(p) => u.play_online(p),
+        None if download => u.install(&id),
+        None => u.play_or_stop(&id),
+    });
     // Running: a badge, and Stop in place of Play (`Ui::show_running`).
     let running_badge = (!download).then(|| {
         let b = gtk::Label::builder().label("Running").halign(gtk::Align::Start).valign(gtk::Align::End).margin_start(10).margin_bottom(14).visible(false).build();
@@ -6343,7 +6385,8 @@ fn card(ui: &Rc<Ui>, g: &Game) -> gtk::FlowBoxChild {
     child.add_controller(long);
     // The popover goes with the card.
     child.connect_destroy(move |_| popover.unparent());
-    if g.kind == Kind::Owned {
+    // (A Flash game to play online is ready as it is.)
+    if g.kind == Kind::Owned && online.is_none() {
         child.add_css_class("not-installed");
     }
     if just_installed {
