@@ -90,11 +90,54 @@ pub fn install(progress: &dyn Fn(f64)) -> Result<(), String> {
         } else {
             fs::read_dir(&unpacked).into_iter().flatten().flatten().map(|e| e.path()).find(|p| p.join("FPSoftware").is_dir()).ok_or("Flashpoint's download doesn't hold what Lobby expects.")?
         };
-        fs::rename(&top, dir()).map_err(|e| format!("{}: {e}", dir().display()))
+        fs::rename(&top, dir()).map_err(|e| format!("{}: {e}", dir().display()))?;
+        if let Err(e) = menu_entry(&crate::start_menu::applications(), &dir(), &crate::sandbox::installed_lobby()) {
+            crate::log::line(&format!("Flashpoint's app-menu entry: {e}"));
+        }
+        Ok(())
     })();
     let _ = fs::remove_file(&file);
     let _ = fs::remove_dir_all(&unpacked);
     done
+}
+
+/// Its app-menu entry's name, the one its own script (setup-desktop-entry.sh) gives it.
+pub const ENTRY: &str = "flashpoint-archive";
+
+/// Flashpoint itself in the app menu, for everything in it beyond Lobby's games. Written once,
+/// when it's installed: one taken out stays out, and one there already (another Flashpoint's)
+/// is left alone.
+fn menu_entry(applications: &Path, flashpoint: &Path, lobby: &str) -> std::io::Result<()> {
+    let file = applications.join(format!("{ENTRY}.desktop"));
+    if fs::symlink_metadata(&file).is_ok() {
+        return Ok(());
+    }
+    fs::create_dir_all(applications)?;
+    fs::write(file, entry_text(flashpoint, lobby))
+}
+
+/// It starts through Lobby (`open`), which Ubuntu lets make the sandbox its launcher needs.
+/// TryExec keeps it out of the menu once Flashpoint's folder is gone.
+fn entry_text(flashpoint: &Path, lobby: &str) -> String {
+    let at = flashpoint.display();
+    format!("[Desktop Entry]\nType=Application\nName=Flashpoint Archive\nComment=An archive of games and animations from the web\nExec=\"{lobby}\" flashpoint\nTryExec={at}/start-flashpoint.sh\nPath={at}\nIcon={at}/Launcher/icon.svg\nCategories=Game;\nKeywords=flash;games;animations;\nStartupWMClass=flashpoint-launcher\n")
+}
+
+/// Opens Flashpoint itself, its whole archive (its app-menu entry does this).
+pub fn open() -> Result<(), String> {
+    if !installed() {
+        return Err("Flashpoint isn't installed: play a Flash game from Lobby's Online page, and Lobby installs it.".into());
+    }
+    if crate::apparmor::blocked_here() {
+        return Err("Ubuntu only lets programs it knows make the kind of sandbox Flashpoint runs in. Allow Lobby first: press Play on a game in Lobby's window, or run `lobby allow-sandbox`.".into());
+    }
+    // Its script leaves the launcher running and ends.
+    let script = dir().join("start-flashpoint.sh");
+    match Command::new(&script).stdin(Stdio::null()).status() {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("{}: {s}", script.display())),
+        Err(e) => Err(format!("{}: {e}", script.display())),
+    }
 }
 
 fn download(url: &str, to: &Path, bytes: u64, progress: &dyn Fn(f64)) -> Result<(), String> {
@@ -379,6 +422,18 @@ mod tests {
         assert_eq!(legacy_path("http://uploads.ungrounded.net/493000/493714_RPGx6.swf?f1241").as_deref(), Some("uploads.ungrounded.net/493000/493714_RPGx6.swf"));
         assert_eq!(legacy_path("http://a/../../etc/passwd"), None);
         assert_eq!(legacy_path(""), None);
+    }
+
+    #[test]
+    fn leaves_another_flashpoints_entry_alone() {
+        let apps = std::env::temp_dir().join(format!("lobby-fp-entry-{}", std::process::id()));
+        let file = apps.join("flashpoint-archive.desktop");
+        menu_entry(&apps, Path::new("/a b/flashpoint"), "/c d/lobby").unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        assert_eq!(crate::launch::desktop_exec(&text).unwrap().0, ["/c d/lobby", "flashpoint"]);
+        menu_entry(&apps, Path::new("/other"), "/lobby").unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        fs::remove_dir_all(&apps).unwrap();
     }
 
     #[test]

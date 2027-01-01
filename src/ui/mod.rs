@@ -2959,7 +2959,7 @@ impl Ui {
             if !crate::flashpoint::installed() {
                 let alert = adw::AlertDialog::new(
                     Some(&format!("{} needs Flashpoint", pick.name)),
-                    Some(&format!("Flashpoint is a free archive that keeps old Flash games playable. Lobby can install it ({}): once, for every Flash game here. Each game is then downloaded from Flashpoint the first time you play it.", crate::flashpoint::SIZE)),
+                    Some(&format!("Flashpoint is a free archive that keeps old Flash games playable. Lobby can install it ({}): once, for every Flash game here. Each game is then downloaded from Flashpoint the first time you play it. Flashpoint goes in your app menu too, with everything else it has.", crate::flashpoint::SIZE)),
                 );
                 alert.add_responses(&[("cancel", "Not now"), ("install", "Install Flashpoint")]);
                 alert.set_response_appearance("install", adw::ResponseAppearance::Suggested);

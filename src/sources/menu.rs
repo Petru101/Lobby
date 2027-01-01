@@ -93,7 +93,7 @@ fn program(text: &str) -> Option<PathBuf> {
 const NOT_GAME_APPS: &[&str] = &[
     "io.github.Faugus.faugus-launcher", "faugus-launcher", "io.itch.itch", "itch", "io.github.sharkwouter.Minigalaxy", "minigalaxy", "page.kramo.Cartridges", "cartridges",
     "io.github.dummerle.rare", "rare", "com.github.tkashkin.gamehub", "gamehub", "com.vysp3r.ProtonPlus", "protonplus", "net.davidotek.pupgui2", "com.github.Matoking.protontricks",
-    "mira",
+    "mira", crate::flashpoint::ENTRY,
 ];
 const NOT_GAMES: &[&str] = &["Emulator", "PackageManager", "Utility", "FileTransfer"];
 

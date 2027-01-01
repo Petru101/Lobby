@@ -108,6 +108,7 @@ const USAGE: &str = "usage: lobby                   open the window
        lobby shortcuts [list|add <name>|remove <name>]  what's in the app menu: games with an entry
                                there, and Windows programs' Start Menu shortcuts (Proton keeps
                                them out of it); pick which show
+       lobby flashpoint        opens Flashpoint, which Flash games play in (its app-menu entry runs this)
        lobby shortcut <slug>   what such an app-menu entry runs: starts its program
        lobby proton <game> [<name> | default] [--anyway]  the Proton it starts with; pick another
                                of Steam's (default: the one it was set up with)
@@ -197,6 +198,7 @@ fn main() -> ExitCode {
         (Some("allow-sandbox"), []) => apparmor::allow(true).map(|()| println!("Lobby may start games now: its AppArmor profile is in /etc/apparmor.d/lobby.")),
         // How Play runs a game protected: `lobby sandbox <id> -- <command>`.
         (Some("sandbox"), _) if args.get(2).is_some_and(|a| a == "--") && args.len() > 3 => return in_sandbox(&args[1], &args[3..]),
+        (Some("flashpoint"), []) => flashpoint::open().inspect_err(|why| notify(Some("dialog-warning"), "Flashpoint didn't start", why)),
         // What Play runs for a Flash game: Flashpoint's player, for as long as the game is open.
         (Some("flashpoint"), [id]) => {
             return match flashpoint::run(id) {

@@ -35,7 +35,7 @@ const PREFIX: &str = "lobby-shortcut-";
 const GAME_PREFIX: &str = "lobby-game-";
 const GAME_KEY: &str = "X-Lobby-Game";
 
-fn applications() -> PathBuf {
+pub(crate) fn applications() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share/applications")
 }
 
