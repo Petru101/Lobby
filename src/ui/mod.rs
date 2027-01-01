@@ -7,6 +7,7 @@ mod pad;
 mod protons;
 mod saves;
 mod shortcuts;
+mod words;
 
 use crate::appimage::Updates;
 use crate::battlenet;
@@ -60,7 +61,9 @@ pub fn run(claim: bool) -> glib::ExitCode {
         crate::appimage::host_env();
         let css = gtk::CssProvider::new();
         css.load_from_string(include_str!("style.css"));
-        gtk::style_context_add_provider_for_display(&gdk::Display::default().expect("a display"), &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        let display = gdk::Display::default().expect("a display");
+        gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        words::repaint_whole(&display);
         // Gaming mode's screens are all dark, and nothing there says which the user prefers.
         if crate::gaming_mode() {
             adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
@@ -6458,8 +6461,10 @@ fn card(ui: &Rc<Ui>, g: &Game) -> gtk::FlowBoxChild {
     // the cover must not grow to fill a shorter one's.
     let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).width_request(180).halign(gtk::Align::Center).valign(gtk::Align::Start).build();
     body.append(&cover);
-    body.append(&name);
-    body.append(&line);
+    let words = words::Words::new(4);
+    words.append(&name);
+    words.append(&line);
+    body.append(&words);
     // No wider than the cover: a long name made its card wider than the rest, and Continue
     // playing's cards unevenly spaced.
     let clamp = adw::Clamp::builder().child(&body).maximum_size(180).tightening_threshold(180).build();
