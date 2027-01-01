@@ -447,6 +447,8 @@ struct Ui {
     recent_order: RefCell<Vec<String>>,
     page: Cell<Page>,
     origin: Cell<Origin>,
+    /// Says what the Online page's games are (`about_online`); only there.
+    online_info: gtk::Button,
     /// Downloads whose game is installed (`leftovers::find`, after each scan), and the
     /// Downloads page's banner offering to clean them up.
     leftovers: RefCell<Vec<crate::leftovers::Leftover>>,
@@ -596,6 +598,8 @@ fn build(app: &adw::Application) {
     // Sources, as a row of toggle buttons from the left edge; the order, the Show menu and how
     // many games show at the other end.
     let sources = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(4).valign(gtk::Align::Center).build();
+    let online_info = gtk::Button::builder().child(&adw::ButtonContent::builder().icon_name("dialog-information-symbolic").label("About these games").build()).tooltip_text("What these games are and how they play").visible(false).build();
+    online_info.add_css_class("flat");
     let count = gtk::Label::builder().margin_end(6).build();
     count.add_css_class("dim-label");
     let sort_names: Vec<&str> = Sort::ALL.iter().map(|(_, _, label)| *label).collect();
@@ -707,7 +711,7 @@ fn build(app: &adw::Application) {
     toasts.set_child(Some(&toolbar));
     window.set_content(Some(&toasts));
 
-    let ui = Rc::new(Ui { window: window.clone(), count, toasts, stack, flow: flow.clone(), search: search.clone(), rescan_button: rescan_button.clone(), lib: RefCell::new(Library::load().unwrap_or_default()), sort_keys: RefCell::default(), fills: Cell::new(0), later: RefCell::default(), cards: RefCell::default(), recent_cards: RefCell::default(), recent_order: RefCell::default(), busy_asked: Cell::new(false), busy_turn: Cell::new(0), page: Cell::new(Page::Installed), origin: Cell::new(Origin::All), leftovers: RefCell::default(), leftover_banner: leftover_banner.clone(), closed: RefCell::default(), closed_banner: closed_banner.clone(), read_only_banner: read_only_banner.clone(), online_warnings: RefCell::default(), failures_seen: Cell::new(crate::store::now()), opened: crate::store::now(), steam_shown: RefCell::default(), steam_log: Cell::new((0, 0)), offer_leftover: RefCell::default(), pages: RefCell::default(), pad_return: RefCell::default(), pad_closing: Cell::new(false), pad_pending: Cell::new(None), origins: RefCell::default(), sort: Cell::new(Sort::load()), facts: RefCell::default(), values: RefCell::default(), recent: recent.clone(), recent_box: recent_box.clone(), recent_shown: RefCell::default(), measuring: Cell::new(false), show: Cell::new(Show::load()), running: RefCell::default(), run_widgets: RefCell::default(), looking_for_running: Cell::new(false), scanning: Cell::new(false), scan_again: Cell::new(false), refreshing_stores: Cell::new(false), free_button: free_button.clone(), installing: RefCell::default(), bars: RefCell::default(), just_installed: RefCell::default(), downloading: RefCell::default(), looking_for_downloads: Cell::new(false), asked_apparmor: Cell::new(false), steam_watch: RefCell::default(), steam_installed: RefCell::default(), steam_looking: Cell::new(false), scans: Cell::new(0), uninstalled: RefCell::default(), deleting: RefCell::default(), saves_offered: RefCell::default(), open_page: RefCell::default(), page_buttons: RefCell::default(), download_rows: RefCell::default(), busy, busy_label, busy_spinner });
+    let ui = Rc::new(Ui { window: window.clone(), count, toasts, stack, flow: flow.clone(), search: search.clone(), rescan_button: rescan_button.clone(), lib: RefCell::new(Library::load().unwrap_or_default()), sort_keys: RefCell::default(), fills: Cell::new(0), later: RefCell::default(), cards: RefCell::default(), recent_cards: RefCell::default(), recent_order: RefCell::default(), busy_asked: Cell::new(false), busy_turn: Cell::new(0), page: Cell::new(Page::Installed), origin: Cell::new(Origin::All), online_info: online_info.clone(), leftovers: RefCell::default(), leftover_banner: leftover_banner.clone(), closed: RefCell::default(), closed_banner: closed_banner.clone(), read_only_banner: read_only_banner.clone(), online_warnings: RefCell::default(), failures_seen: Cell::new(crate::store::now()), opened: crate::store::now(), steam_shown: RefCell::default(), steam_log: Cell::new((0, 0)), offer_leftover: RefCell::default(), pages: RefCell::default(), pad_return: RefCell::default(), pad_closing: Cell::new(false), pad_pending: Cell::new(None), origins: RefCell::default(), sort: Cell::new(Sort::load()), facts: RefCell::default(), values: RefCell::default(), recent: recent.clone(), recent_box: recent_box.clone(), recent_shown: RefCell::default(), measuring: Cell::new(false), show: Cell::new(Show::load()), running: RefCell::default(), run_widgets: RefCell::default(), looking_for_running: Cell::new(false), scanning: Cell::new(false), scan_again: Cell::new(false), refreshing_stores: Cell::new(false), free_button: free_button.clone(), installing: RefCell::default(), bars: RefCell::default(), just_installed: RefCell::default(), downloading: RefCell::default(), looking_for_downloads: Cell::new(false), asked_apparmor: Cell::new(false), steam_watch: RefCell::default(), steam_installed: RefCell::default(), steam_looking: Cell::new(false), scans: Cell::new(0), uninstalled: RefCell::default(), deleting: RefCell::default(), saves_offered: RefCell::default(), open_page: RefCell::default(), page_buttons: RefCell::default(), download_rows: RefCell::default(), busy, busy_label, busy_spinner });
 
     let mut group: Option<gtk::ToggleButton> = None;
     for (page, name, label, tip) in Page::ALL {
@@ -753,6 +757,9 @@ fn build(app: &adw::Application) {
         sources.append(&button);
         ui.origins.borrow_mut().push((origin, button));
     }
+    sources.append(&online_info);
+    let u = ui.clone();
+    online_info.connect_clicked(move |_| u.about_online());
 
     let u = ui.clone();
     flow.set_filter_func(move |child| u.lib.borrow().games.iter().find(|g| g.id == child.widget_name()).is_some_and(|g| u.shows(g)));
@@ -1539,8 +1546,30 @@ impl Ui {
         });
     }
 
+    /// The Online page's games look like ones already here: says they're a list, and what playing
+    /// one does.
+    fn about_online(&self) {
+        let (flashpoint, open) = if crate::flashpoint::installed() {
+            ("Flashpoint is on this computer already, so pressing Play on one only downloads that game, the first time.".to_string(), "Open")
+        } else {
+            (format!("The first time you press Play on one, Lobby asks to install Flashpoint ({}). After that, each game is downloaded the first time you play it.", crate::flashpoint::SIZE), "Once it's installed, open")
+        };
+        let text = format!(
+            "This page is a list of free games worth trying. They aren't installed: nothing is downloaded until you choose to play one. The ones you've downloaded are on the Installed page too.\n\n\
+             The Flash games are old browser games, picked by hand. They play in Flashpoint, a free archive that keeps them working. {flashpoint}\n\n\
+             Flashpoint has about 200,000 more games and animations. {open} Flashpoint Archive from your app menu to look through them.\n\n\
+             Roblox isn't a Flash game: it plays through Sober, a free app Lobby can install."
+        );
+        let alert = adw::AlertDialog::new(Some("About these games"), None);
+        alert.set_extra_child(Some(&gtk::Label::builder().label(&text).wrap(true).xalign(0.0).width_chars(56).max_width_chars(56).build()));
+        alert.add_response("close", "Close");
+        alert.set_default_response(Some("close"));
+        alert.present(Some(&self.window));
+    }
+
     fn refilter(&self) {
         self.show_leftover_banner();
+        self.online_info.set_visible(self.page.get() == Page::Online);
         // Only the sources with games on this page; back to all when the one picked has none.
         let page = self.page.get();
         let show = self.show.get();
