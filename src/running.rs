@@ -228,7 +228,9 @@ const DRAWS: &[&str] = &["libGLX_", "libEGL_", "libvulkan_", "libgallium", "_dri
 fn helper(p: &Process) -> bool {
     let first = p.args.first().map(|a| a.to_lowercase()).unwrap_or_default();
     let exe = fs::read_link(format!("/proc/{}/exe", p.pid)).map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    ["pressure-vessel", "steam-runtime", "steamrt", "/umu", "bwrap", "xdg-dbus-proxy", "wineserver", "reaper", "/lobby"].iter().any(|h| exe.contains(h) || first.contains(h))
+    ["pressure-vessel", "steam-runtime", "steamrt", "/umu", "bwrap", "xdg-dbus-proxy", "wineserver", "reaper"].iter().any(|h| exe.contains(h) || first.contains(h))
+        // Lobby itself, not what's in its folder (Flashpoint's player).
+        || [exe.trim_end_matches(" (deleted)"), &first].iter().any(|p| p.ends_with("/lobby"))
         || first.replace('\\', "/").contains("/windows/")
         || first.contains("c:/windows/")
 }

@@ -20,6 +20,9 @@ pub enum Plan {
     /// A game only its store's app lets start (`clients`: the EA app, Ubisoft Connect, the
     /// Rockstar Games Launcher), which Lobby installs into a prefix of its own first.
     NeedsClient { client: &'static str, program: PathBuf, cwd: Option<PathBuf> },
+    /// A Flash game of Lobby's list that isn't here yet: Play gets it into Flashpoint first
+    /// (`flash::get`), and Flashpoint itself the first time.
+    GetFlash(&'static crate::sources::flash::Pick),
     Cannot(String),
 }
 
@@ -88,9 +91,9 @@ fn plan_as_set_up(game: &Game) -> Plan {
     if let Some(app) = crate::sources::apps::wanted(game) {
         return Plan::Cannot(format!("It plays in {}, which isn't installed yet. Install gets it from Flathub.", app.app));
     }
-    if let Some(p) = crate::sources::flash::offered(game) {
-        let install = if p.install.is_some() { " Install downloads it instead, to play without the internet." } else { "" };
-        return Plan::Cannot(format!("It plays in your browser, at {}.{install}", p.page));
+    if let Some(p) = crate::sources::flash::in_flashpoint(game) {
+        let here = game.kind == Kind::Game && crate::flashpoint::installed();
+        return if here { own("Flashpoint", crate::flashpoint::command(p.id), None) } else { Plan::GetFlash(p) };
     }
     if game.kind == Kind::Owned {
         if crate::install::steam_owned(game).is_some() {
@@ -181,6 +184,8 @@ impl Plan {
                 let name = crate::clients::by_id(client).map_or("its store's app", |c| c.name);
                 format!("It only starts with the {name}. The first time you play, Lobby installs the {name} into a Windows setup of its own, and you sign in.")
             }
+            Plan::GetFlash(_) if !crate::flashpoint::installed() => format!("It plays in Flashpoint, a free archive of Flash games. The first time you play one, Lobby installs Flashpoint ({}).", crate::flashpoint::SIZE),
+            Plan::GetFlash(_) => "It plays in Flashpoint, which downloads it the first time you play.".into(),
             Plan::Cannot(why) => why.clone(),
         }
     }
@@ -358,6 +363,8 @@ pub fn proton_unsupported(game: &Game, plan: &Plan) -> Option<String> {
         Plan::Run { command, .. } if command.first().is_some_and(|w| w == "steam") => Some("Steam starts it: pick its Proton in Steam (the game's Properties, Compatibility).".into()),
         Plan::BattleNet { .. } => Some("It runs in Battle.net's Windows setup, which every Blizzard game shares, with Battle.net's Proton.".into()),
         Plan::NeedsClient { .. } => Some("It runs in its store app's Windows setup, which that store's games share, with the app's Proton.".into()),
+        Plan::GetFlash(_) => Some("It doesn't run through Proton: Flashpoint has its own player.".into()),
+        Plan::Run { command, .. } if crate::flashpoint::is_command(command) => Some("It doesn't run through Proton: Flashpoint has its own player.".into()),
         Plan::Cannot(why) => Some(why.clone()),
         Plan::SetUp(_) => None,
         Plan::Run { .. } if crate::clients::needed(game).is_some() => Some("It runs in its store app's Windows setup, which that store's games share, with the app's Proton.".into()),
@@ -408,7 +415,7 @@ pub fn proton_change_risk(prefix: Option<&Path>, to: &Path) -> Option<String> {
 /// Why Lobby can't protect the game the way it starts, if it can't.
 pub fn protection_unsupported(plan: &Plan) -> Option<String> {
     match plan {
-        Plan::Run { protect: true, .. } | Plan::SetUp(_) | Plan::BattleNet { .. } | Plan::NeedsClient { .. } => None,
+        Plan::Run { protect: true, .. } | Plan::SetUp(_) | Plan::BattleNet { .. } | Plan::NeedsClient { .. } | Plan::GetFlash(_) => None,
         Plan::Run { command, .. } if command.first().is_some_and(|w| w == "steam") => Some("Steam starts it: Steam's games need the Steam client, which runs them itself, so Lobby can't protect them.".into()),
         Plan::Run { command, .. } if hands_over(command).is_some() => hands_over(command),
         Plan::Run { how, .. } => Some(format!("It starts with {how}, whose settings Lobby couldn't read, so Lobby can't protect it.")),
@@ -904,6 +911,9 @@ pub fn with_options(command: Vec<String>, options: Option<&str>) -> Result<Vec<S
     if command.get(1).is_some_and(|w| w == "run") && crate::sandbox::is_lobby(first) {
         return Ok(command);
     }
+    if crate::flashpoint::is_command(&command) {
+        return Err("Flash games don't take launch options.".into());
+    }
     if first == "steam" {
         let id = command.get(1).and_then(|u| u.strip_prefix("steam://rungameid/")).and_then(|i| i.parse::<u64>().ok());
         return match id {
@@ -976,6 +986,9 @@ pub fn with_frame_rate(command: Vec<String>) -> Result<Vec<String>, String> {
     if command.get(1).is_some_and(|w| w == "run") && crate::sandbox::is_lobby(first) {
         return Ok(command);
     }
+    if crate::flashpoint::is_command(&command) {
+        return Err("The frame rate isn't shown for Flash games played in Flashpoint.".into());
+    }
     if first == "steam" {
         return Err("Steam starts it: turn on Steam's own counter (Steam → Settings → In game → In-game FPS counter), or put mangohud %command% in the game's launch options in Steam.".into());
     }
@@ -1011,6 +1024,7 @@ pub fn frame_rate_unsupported(plan: &Plan) -> Option<String> {
         Plan::Run { command, .. } => with_frame_rate(command.clone()).err(),
         Plan::BattleNet { .. } => Some("Battle.net starts it, and MangoHud would show over Battle.net's own window too.".into()),
         Plan::SetUp(_) | Plan::NeedsClient { .. } => None,
+        Plan::GetFlash(p) => with_frame_rate(crate::flashpoint::command(p.id)).err(),
         Plan::Cannot(why) => Some(why.clone()),
     }
 }
@@ -1019,7 +1033,7 @@ pub fn frame_rate_unsupported(plan: &Plan) -> Option<String> {
 /// that's done while `lobby sandbox` or `lobby run` waits for the game.
 pub fn controller_unsupported(plan: &Plan) -> Option<String> {
     match plan {
-        Plan::Run { protect: true, .. } | Plan::SetUp(_) | Plan::NeedsClient { .. } => None,
+        Plan::Run { protect: true, .. } | Plan::SetUp(_) | Plan::NeedsClient { .. } | Plan::GetFlash(_) => None,
         Plan::Run { command, .. } if command.first().is_some_and(|w| w == "steam") => Some("Steam starts it: Steam Input does this for Steam's games (the controller button on its page in Steam's library).".into()),
         Plan::BattleNet { .. } => Some("Battle.net starts it, so Lobby isn't there while it runs.".into()),
         Plan::Run { command, .. } if hands_over(command).is_some() => hands_over(command),
@@ -1034,6 +1048,7 @@ pub fn options_unsupported(plan: &Plan) -> Option<String> {
         Plan::Run { command, .. } => with_options(command.clone(), Some("-x")).err(),
         Plan::BattleNet { .. } => Some("Battle.net starts it: set its launch options in Battle.net (the game's settings, Additional command line arguments).".into()),
         Plan::SetUp(_) | Plan::NeedsClient { .. } => None,
+        Plan::GetFlash(p) => with_options(crate::flashpoint::command(p.id), Some("-x")).err(),
         Plan::Cannot(why) => Some(why.clone()),
     }
 }

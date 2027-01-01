@@ -161,7 +161,7 @@ impl Page {
         (Page::Installed, "installed", "Installed", "Games ready to play on this computer"),
         (Page::Library, "library", "Library", "Every game you have: installed, and owned on Epic or GOG but not installed (sign in with Accounts)"),
         (Page::Downloads, "downloads", "Downloads", "Downloaded but not installed yet"),
-        (Page::Online, "online", "Online", "Free games to play online: Flash games in your browser, and Roblox through an app of its own"),
+        (Page::Online, "online", "Online", "Free games: hand-picked Flash games, which play in Flashpoint, and Roblox through an app of its own"),
     ];
 
     fn wants(self, g: &Game) -> bool {
@@ -198,7 +198,7 @@ impl Origin {
         (Origin::Gog, "gog", "GOG", "GOG's games: installed by Lobby, Heroic or Lutris, found on your drives, or owned"),
         (Origin::Amazon, "amazon", "Amazon", "Amazon Games' games"),
         (Origin::Itch, "itch", "itch.io", "Games downloaded from itch.io"),
-        (Origin::Flash, "flash", "Flash", "Flash games: a hand-picked list to play online, and the ones on this computer"),
+        (Origin::Flash, "flash", "Flash", "Flash games: a hand-picked list, and the ones on this computer"),
         (Origin::Other, "other", "Other", "Other launchers (Lutris, Faugus, Steam shortcuts, the app menu, gamefix) and games found on your drives"),
     ];
 
@@ -2948,9 +2948,42 @@ impl Ui {
         self.installing.borrow().iter().any(|(i, ..)| i == id)
     }
 
-    /// Opens the page a Flash game plays on.
-    fn play_online(&self, pick: &crate::sources::flash::Pick) {
-        gtk::UriLauncher::new(pick.page).launch(Some(&self.window), gio::Cancellable::NONE, |_| {});
+    /// Gets a Flash game into Flashpoint, then plays it. Flashpoint isn't here the first time:
+    /// asked about, as it's big.
+    fn get_flash(self: &Rc<Self>, id: &str, pick: &'static crate::sources::flash::Pick) {
+        if self.is_installing(id) {
+            return;
+        }
+        let (u, id) = (self.clone(), id.to_string());
+        glib::spawn_future_local(async move {
+            if !crate::flashpoint::installed() {
+                let alert = adw::AlertDialog::new(
+                    Some(&format!("{} needs Flashpoint", pick.name)),
+                    Some(&format!("Flashpoint is a free archive that keeps old Flash games playable. Lobby can install it ({}): once, for every Flash game here. Each game is then downloaded from Flashpoint the first time you play it.", crate::flashpoint::SIZE)),
+                );
+                alert.add_responses(&[("cancel", "Not now"), ("install", "Install Flashpoint")]);
+                alert.set_response_appearance("install", adw::ResponseAppearance::Suggested);
+                alert.set_default_response(Some("install"));
+                if alert.choose_future(Some(&u.window)).await != "install" {
+                    return;
+                }
+                u.toast("Installing Flashpoint: a few minutes…");
+                let done = u.with_progress(&id, "Installing…", crate::flashpoint::install).await.unwrap_or_else(|| Err("it stopped with an error".into()));
+                if let Err(e) = done {
+                    u.alert("Flashpoint couldn't be installed", &e);
+                    return;
+                }
+            }
+            let done = u.with_progress(&id, "Downloading…", move |p| crate::flashpoint::fetch(pick.id, p)).await.unwrap_or_else(|| Err("it stopped with an error".into()));
+            if let Err(e) = done {
+                u.alert(&format!("{} couldn't be downloaded", pick.name), &e);
+                return;
+            }
+            let _ = u.change_lib(|lib| {
+                lib.get_mut(&id).map(crate::sources::flash::is_here);
+            });
+            u.play(&id);
+        });
     }
 
     /// Unpacks or installs a download, or downloads a game owned in a store, sets it up with
@@ -2987,9 +3020,7 @@ impl Ui {
             });
             return;
         }
-        if let Some(p) = crate::sources::flash::offered(&game) {
-            self.toast(&format!("Downloading {} from {}'s site…", game.name, p.by));
-        } else if game.kind == Kind::Owned {
+        if game.kind == Kind::Owned {
             let store = crate::install::owned_in(&game).map_or("the store", |(s, _)| s.name());
             self.toast(&format!("Downloading {} from {store}…", game.name));
         } else {
@@ -3233,6 +3264,7 @@ impl Ui {
                 row.set_subtitle(match how {
                     How::Steam(_) => "Steam uninstalls it (it asks first).",
                     How::Found(_) => "Lobby found it on your drive: deletes its folder, its app-menu entry, and if you like its Windows setup.",
+                    How::Flashpoint(_) => "Deletes the game's file from Flashpoint. Its saves stay, and Play downloads it again.",
                     _ => "Deletes its files, its app-menu entry, and if you like its Windows setup.",
                 });
             }
@@ -3278,6 +3310,8 @@ impl Ui {
         let parts = crate::uninstall::parts(&game);
         let body = if parts.len() > 1 {
             format!("It's here {}: {}.", times(parts.len()), parts.iter().map(|(_, h)| copy_line(h)).collect::<Vec<_>>().join("; "))
+        } else if matches!(parts.as_slice(), [(_, crate::uninstall::How::Flashpoint(_))]) {
+            "Its file is deleted from Flashpoint. Its saves stay, and Play downloads it again.".into()
         } else {
             format!("Its files in {folder} are deleted.")
         };
@@ -4951,6 +4985,7 @@ impl Ui {
                 }
             }
             Plan::Cannot(why) => self.alert(&format!("{} can't be started", game.name), &why),
+            Plan::GetFlash(pick) => self.get_flash(&game.id, pick),
             Plan::NeedsClient { client, .. } => {
                 let Some(client) = crate::clients::by_id(client) else { return };
                 let (u, id) = (self.clone(), game.id.clone());
@@ -5095,7 +5130,7 @@ impl Ui {
         cover.set_valign(gtk::Align::Start);
         let name = gtk::Label::builder().label(&game.name).wrap(true).xalign(0.0).build();
         name.add_css_class("title-1");
-        let pick = crate::sources::flash::offered(&game);
+        let pick = crate::sources::flash::in_flashpoint(&game);
         let found_in = match (crate::sources::apps::wanted(&game), pick) {
             (_, Some(p)) => format!("By {}. {}", p.by, p.about),
             (Some(app), _) => format!("Free: plays in {}, an app from Flathub. {}", app.app, app.warning),
@@ -5106,9 +5141,9 @@ impl Ui {
 
         // The page's dialog, for buttons made before it is.
         let dialog_slot: Rc<RefCell<Option<adw::Dialog>>> = Rc::default();
-        let download = matches!(game.kind, Kind::Download | Kind::Owned);
+        let download = matches!(game.kind, Kind::Download | Kind::Owned) && pick.is_none();
         let coming = self.downloading.borrow().contains(&game.id);
-        let play_label = if coming { "Still downloading" } else if pick.is_some() { "Play online" } else if download { "Install" } else { "Play" };
+        let play_label = if coming { "Still downloading" } else if download { "Install" } else { "Play" };
         let play = gtk::Button::builder().label(play_label).halign(gtk::Align::Start).build();
         play.add_css_class("pill");
         play.add_css_class("suggested-action");
@@ -5119,19 +5154,6 @@ impl Ui {
         }
         let buttons = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(12).margin_top(12).build();
         buttons.append(&play);
-        if pick.is_some_and(|p| p.install.is_some()) {
-            let b = gtk::Button::builder().label("Install").tooltip_text("Download it from its author's site, to play without the internet").build();
-            b.add_css_class("pill");
-            self.page_button(&game.id, &b, "Install");
-            buttons.append(&b);
-            let (u, d, id) = (self.clone(), dialog_slot.clone(), game.id.clone());
-            b.connect_clicked(move |_| {
-                if let Some(d) = d.borrow().as_ref() {
-                    d.close();
-                }
-                u.install(&id);
-            });
-        }
         // In a Steam library Steam doesn't use, and not installed in Steam's own.
         let stray = stray_steam_copy(&game);
         if let Some((folder, appid)) = stray.clone() {
@@ -5201,9 +5223,6 @@ impl Ui {
             row("Update", &if version.is_empty() { "A newer version is ready to download.".to_string() } else { format!("Version {version} is ready to download.") });
         }
         row("How it starts", &plan.describe());
-        if let Some(i) = pick.and_then(|p| p.install.as_ref()) {
-            row("Licence", i.licence);
-        }
         // Where it is first; then the program as a person knows it (not an Unreal game's
         // Shipping build three folders down).
         if let Some(f) = &folder {
@@ -5353,11 +5372,7 @@ impl Ui {
             if !u.is_running(&id) {
                 d.close();
             }
-            match pick {
-                Some(p) => u.play_online(p),
-                None if download => u.install(&id),
-                None => u.play_or_stop(&id),
-            }
+            if download { u.install(&id) } else { u.play_or_stop(&id) }
         });
         let u = self.clone();
         let d = dialog.clone();
@@ -6219,8 +6234,8 @@ fn origin(g: &Game) -> String {
     if let Some(app) = crate::sources::apps::wanted(g) {
         return format!("Free · plays in {}", app.app);
     }
-    if crate::sources::flash::offered(g).is_some() {
-        return "Flash · online".into();
+    if crate::sources::flash::in_flashpoint(g).is_some() {
+        return "Flash · Flashpoint".into();
     }
     if g.kind == Kind::Owned {
         let store = if crate::install::steam_owned(g).is_some() { "Steam" } else { crate::install::owned_in(g).map_or("A store", |(s, _)| s.name()) };
@@ -6260,10 +6275,10 @@ fn origin(g: &Game) -> String {
 
 fn card(ui: &Rc<Ui>, g: &Game) -> gtk::FlowBoxChild {
     let cover = cover_widget(g, 180, 270);
-    // Play, or Install for a download (a Flash game not here plays on its page).
-    let download = matches!(g.kind, Kind::Download | Kind::Owned);
-    let online = crate::sources::flash::offered(g);
-    let (icon, tip) = if online.is_some() { ("media-playback-start-symbolic", format!("Play {} in your browser", g.name)) } else if download { ("folder-download-symbolic", format!("Install {}", g.name)) } else { ("media-playback-start-symbolic", format!("Play {}", g.name)) };
+    // Play, or Install for a download (Play gets a Flash game of Flashpoint's first).
+    let flash = crate::sources::flash::in_flashpoint(g).is_some();
+    let download = matches!(g.kind, Kind::Download | Kind::Owned) && !flash;
+    let (icon, tip) = if download { ("folder-download-symbolic", format!("Install {}", g.name)) } else { ("media-playback-start-symbolic", format!("Play {}", g.name)) };
     let play = gtk::Button::builder().icon_name(icon).tooltip_text(tip).halign(gtk::Align::End).valign(gtk::Align::End).margin_end(10).margin_bottom(10).build();
     play.add_css_class("circular");
     play.add_css_class("suggested-action");
@@ -6279,11 +6294,7 @@ fn card(ui: &Rc<Ui>, g: &Game) -> gtk::FlowBoxChild {
     }
     let u = ui.clone();
     let id = g.id.clone();
-    play.connect_clicked(move |_| match online {
-        Some(p) => u.play_online(p),
-        None if download => u.install(&id),
-        None => u.play_or_stop(&id),
-    });
+    play.connect_clicked(move |_| if download { u.install(&id) } else { u.play_or_stop(&id) });
     // Running: a badge, and Stop in place of Play (`Ui::show_running`).
     let running_badge = (!download).then(|| {
         let b = gtk::Label::builder().label("Running").halign(gtk::Align::Start).valign(gtk::Align::End).margin_start(10).margin_bottom(14).visible(false).build();
@@ -6385,8 +6396,8 @@ fn card(ui: &Rc<Ui>, g: &Game) -> gtk::FlowBoxChild {
     child.add_controller(long);
     // The popover goes with the card.
     child.connect_destroy(move |_| popover.unparent());
-    // (A Flash game to play online is ready as it is.)
-    if g.kind == Kind::Owned && online.is_none() {
+    // (A Flash game of Flashpoint's is ready to play as it is.)
+    if g.kind == Kind::Owned && !flash {
         child.add_css_class("not-installed");
     }
     if just_installed {
@@ -6476,6 +6487,7 @@ fn copy_line(how: &crate::uninstall::How) -> String {
         How::Steam(_) => "Steam uninstalls the Steam copy (it asks first)".into(),
         How::Store(store, _) => format!("the {} copy's files are deleted", store.name()),
         How::SteamCopy(f, _) | How::Folder(f) | How::Found(f) => format!("the copy in {} is deleted", f.display()),
+        How::Flashpoint(_) => "the copy in Flashpoint is deleted".into(),
         How::Not(why) => format!("a copy stays ({})", why.trim_end_matches('.')),
     }
 }

@@ -1,0 +1,376 @@
+//! Flashpoint (flashpointarchive.org), which the Flash games on the Online page play in: its
+//! Linux version, installed by Lobby the first time one is played. Lobby starts one game with
+//! Flashpoint's own parts (its Flash player and the small server that stands in for the sites
+//! the games were on), not its launcher, which would open its whole window each time and stay
+//! open after the game. A game's file comes from Flashpoint's server the first time it's played.
+
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+/// Flashpoint Infinity 14.0.3 for Linux, linked from flashpointarchive.org/downloads, which
+/// gives the checksum.
+const URL: &str = "https://download.unstable.life/upload/fp14.0.3_lin_20251201.7z";
+const SHA256: &str = "f393a98c5c35e229a744c102b0cb53270b1b4f1b3ebd40d604f98323444a4b1f";
+const BYTES: u64 = 539_001_750;
+/// How big it is, for the question before installing it.
+pub const SIZE: &str = "514 MB to download, 2.6 GB once installed";
+/// Where Flashpoint's launcher gets games: whole ones, and the older ones' separate files.
+const GAMES: &str = "https://download.flashpointarchive.org/gib-roms/Games/";
+const FILES: &str = "https://infinity.flashpointarchive.org/Flashpoint/Legacy/htdocs/";
+
+pub fn dir() -> PathBuf {
+    crate::store::dir().join("flashpoint")
+}
+
+/// Its Flash player and the Wine it brings to run it, as its launcher does. Its Linux player
+/// (FPSoftware/Flash/flash32) draws what changes on the screen in the wrong place and colours.
+fn player() -> PathBuf {
+    dir().join("FPSoftware/Flash/flashplayer_32_sa.exe")
+}
+
+fn wine() -> PathBuf {
+    dir().join("FPSoftware/Wine")
+}
+
+pub fn installed() -> bool {
+    player().is_file() && wine().join("bin/wine").is_file()
+}
+
+/// Downloads, checks and unpacks it. `progress` gets how far the download is (0 to 1).
+pub fn install(progress: &dyn Fn(f64)) -> Result<(), String> {
+    // One at a time: a second game played meanwhile waits for it.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock();
+    if installed() {
+        return Ok(());
+    }
+    let home = crate::store::dir();
+    let (file, unpacked) = (home.join("flashpoint-download.7z"), home.join("flashpoint-unpacking"));
+    fs::create_dir_all(&home).map_err(|e| format!("{}: {e}", home.display()))?;
+    let done = (|| {
+        download(URL, &file, BYTES, progress)?;
+        let sum = Command::new("sha256sum").arg(&file).stdin(Stdio::null()).output().map_err(|e| format!("sha256sum: {e}"))?;
+        if !String::from_utf8_lossy(&sum.stdout).starts_with(SHA256) {
+            return Err("What was downloaded isn't the Flashpoint Lobby expects (its checksum differs).".to_string());
+        }
+        let _ = fs::remove_dir_all(&unpacked);
+        fs::create_dir_all(&unpacked).map_err(|e| format!("{}: {e}", unpacked.display()))?;
+        crate::install::unpack(&file, &unpacked)?;
+        // Its files are at the archive's top, or in one folder there.
+        let top = if unpacked.join("FPSoftware").is_dir() {
+            unpacked.clone()
+        } else {
+            fs::read_dir(&unpacked).into_iter().flatten().flatten().map(|e| e.path()).find(|p| p.join("FPSoftware").is_dir()).ok_or("Flashpoint's download doesn't hold what Lobby expects.")?
+        };
+        fs::rename(&top, dir()).map_err(|e| format!("{}: {e}", dir().display()))
+    })();
+    let _ = fs::remove_file(&file);
+    let _ = fs::remove_dir_all(&unpacked);
+    done
+}
+
+fn download(url: &str, to: &Path, bytes: u64, progress: &dyn Fn(f64)) -> Result<(), String> {
+    let mut curl = Command::new("curl").args(["-fsSL", "--retry", "2", "--connect-timeout", "20", "--speed-limit", "1000", "--speed-time", "60", "-o"]).arg(to).arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| format!("curl: {e}"))?;
+    let status = loop {
+        if let Some(s) = curl.try_wait().map_err(|e| format!("curl: {e}"))? {
+            break s;
+        }
+        if bytes > 0 {
+            progress((fs::metadata(to).map_or(0, |m| m.len()) as f64 / bytes as f64).min(1.0));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    if status.success() {
+        return Ok(());
+    }
+    let _ = fs::remove_file(to);
+    let mut why = String::new();
+    if let Some(mut e) = curl.stderr.take() {
+        let _ = e.read_to_string(&mut why);
+    }
+    Err(format!("Flashpoint's server didn't send it ({}).", why.trim()))
+}
+
+/// A game as Flashpoint's catalogue has it.
+struct Listed {
+    /// Its file in Data/Games, size and checksum; none for an older one, whose files are
+    /// separate (`Legacy/htdocs`, by address).
+    zip: Option<(String, u64, String)>,
+    /// What its Flash player opens.
+    address: String,
+}
+
+fn catalogue() -> Result<rusqlite::Connection, String> {
+    rusqlite::Connection::open_with_flags(dir().join("Data/flashpoint.sqlite"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| format!("Flashpoint's catalogue: {e}"))
+}
+
+fn listed(db: &rusqlite::Connection, id: &str) -> Result<Listed, String> {
+    // A game's file is named after when it was added, in milliseconds.
+    let sql = "SELECT g.launchCommand, d.launchCommand, d.size, d.sha256, strftime('%s', d.dateAdded), substr(d.dateAdded, 20)
+               FROM game g LEFT JOIN game_data d ON d.id = g.activeDataId WHERE g.id = ?1";
+    db.query_row(sql, [id], |r| {
+        let (own, packed, size, sha, seconds, rest): (String, Option<String>, Option<u64>, Option<String>, Option<String>, Option<String>) = (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?);
+        let zip = match (seconds, sha) {
+            (Some(s), Some(sha)) => Some((format!("{id}-{s}{}.zip", milliseconds(&rest.unwrap_or_default())), size.unwrap_or(0), sha)),
+            _ => None,
+        };
+        Ok(Listed { zip, address: packed.filter(|a| !a.is_empty()).unwrap_or(own) })
+    })
+    .map_err(|e| format!("Flashpoint's catalogue doesn't have it ({e})."))
+}
+
+/// The milliseconds (three digits) at the end of a time: ".063Z" is 063, "Z" 000.
+fn milliseconds(rest: &str) -> String {
+    let digits: String = rest.strip_prefix('.').unwrap_or_default().chars().take_while(char::is_ascii_digit).take(3).collect();
+    format!("{digits:0<3}")
+}
+
+/// An address's file under Legacy/htdocs: its site's name and path, as they are on disk.
+fn legacy_path(address: &str) -> Option<String> {
+    let rest = address.trim().trim_matches('"').split_once("://").map_or(address, |(_, r)| r);
+    let path = rest.split(['?', '#']).next()?.replace("%20", " ");
+    (path.contains('/') && !path.split('/').any(|p| p.is_empty() || p.starts_with('.'))).then_some(path)
+}
+
+fn file_of(game: &Listed) -> Option<PathBuf> {
+    match &game.zip {
+        Some((name, ..)) => Some(dir().join("Data/Games").join(name)),
+        None => legacy_path(&game.address).map(|p| dir().join("Legacy/htdocs").join(p)),
+    }
+}
+
+fn whole(file: &Path) -> bool {
+    fs::metadata(file).is_ok_and(|m| m.is_file() && m.len() > 0)
+}
+
+/// Each of these games' file, for the ones downloaded already.
+pub fn files<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<(&'a str, PathBuf)> {
+    if !installed() {
+        return Vec::new();
+    }
+    let Ok(db) = catalogue() else { return Vec::new() };
+    ids.filter_map(|id| Some((id, file_of(&listed(&db, id).ok()?).filter(|f| whole(f))?))).collect()
+}
+
+/// Downloads a game's file into Flashpoint, unless it's there.
+pub fn fetch(id: &str, progress: &dyn Fn(f64)) -> Result<(), String> {
+    let game = listed(&catalogue()?, id)?;
+    let file = file_of(&game).ok_or_else(|| format!("Lobby can't tell which file it is ({}).", game.address))?;
+    if whole(&file) {
+        return Ok(());
+    }
+    let folder = file.parent().unwrap_or(Path::new("/"));
+    fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let part = file.with_extension(format!("part-{}", std::process::id()));
+    let (url, bytes) = match &game.zip {
+        Some((name, bytes, _)) => (format!("{GAMES}{name}"), *bytes),
+        None => (format!("{FILES}{}", legacy_path(&game.address).unwrap_or_default().replace('%', "%25").replace(' ', "%20")), 0),
+    };
+    download(&url, &part, bytes, progress)?;
+    let data = fs::read(&part).unwrap_or_default();
+    let sound = match &game.zip {
+        Some((_, _, sha)) => crate::sha256_hex(&data).eq_ignore_ascii_case(sha),
+        None => !data.is_empty(),
+    };
+    if !sound {
+        let _ = fs::remove_file(&part);
+        return Err("What Flashpoint's server sent isn't the whole game (its checksum differs): try again.".into());
+    }
+    fs::rename(&part, &file).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// The command starting a game (`run`, in a process of its own that ends with it).
+pub fn command(id: &str) -> Vec<String> {
+    vec![crate::me().display().to_string(), "flashpoint".into(), id.into()]
+}
+
+/// Whether a command is that one.
+pub fn is_command(command: &[String]) -> bool {
+    command.first().is_some_and(|w| crate::sandbox::is_lobby(w)) && command.get(1).is_some_and(|w| w == "flashpoint")
+}
+
+/// A program of Flashpoint's, with the libraries it brings.
+fn part(program: &Path, folder: &str) -> Command {
+    let (root, libraries) = (dir(), dir().join("Libraries"));
+    let lib = libraries.join("lib/x86_64-linux-gnu");
+    let mut c = Command::new(program);
+    c.current_dir(root.join(folder))
+        .env("LD_LIBRARY_PATH", &lib)
+        .env("PATH", libraries.join("bin"))
+        .env("GDK_PIXBUF_MODULE_FILE", lib.join("gdk-pixbuf-2.0/2.10.0/loaders.cache"))
+        .env("GSETTINGS_SCHEMA_DIR", libraries.join("share/glib-2.0/schemas"))
+        .env("GTK_MODULES", "")
+        .env("LIBGL_DRIVERS_PATH", lib.join("dri"))
+        .env("FP_PATH", &root)
+        .stdin(Stdio::null());
+    c
+}
+
+/// A program of Flashpoint's Wine, in a Windows setup.
+fn windows_part(program: &str, setup: &Path) -> Command {
+    let mut c = part(&wine().join("bin").join(program), "FPSoftware/Flash");
+    c.env("WINEPREFIX", setup).env("WINEDEBUG", "fixme-all").env("WINEDLLOVERRIDES", "winemenubuilder.exe=d");
+    c.env("PATH", format!("{}:{}", wine().join("bin").display(), dir().join("Libraries/bin").display()));
+    c
+}
+
+fn setup_dir(id: &str) -> PathBuf {
+    dir().join("lobby-setups").join(id)
+}
+
+/// A game's own Windows setup: Flashpoint's settings copied, its drive C (where the saves are)
+/// shared. Two games in one setup share one Wine session, which hangs across two sandboxes.
+fn setup(id: &str) -> Result<PathBuf, String> {
+    let (shared, own) = (wine(), setup_dir(id));
+    let err = |e: std::io::Error| format!("its Windows setup: {e}");
+    let lock = fs::File::create(dir().join("lobby-setups.lock")).map_err(err)?;
+    lock.lock().map_err(err)?;
+    // The last one comes last: all there, or made again.
+    const SETTINGS: [&str; 4] = [".update-timestamp", "user.reg", "userdef.reg", "system.reg"];
+    if !SETTINGS.iter().all(|f| shared.join(f).is_file()) {
+        for (program, arg) in [("wine", "wineboot"), ("wineserver", "-w")] {
+            windows_part(program, &shared).arg(arg).status().map_err(err)?;
+        }
+    }
+    if own.join("system.reg").is_file() {
+        // Wine's half-written settings, when the game was stopped while it saved them.
+        for f in fs::read_dir(&own).into_iter().flatten().flatten().map(|e| e.path()).filter(|f| f.extension().is_some_and(|x| x == "tmp")) {
+            let _ = fs::remove_file(f);
+        }
+        return Ok(own);
+    }
+    let _ = fs::remove_dir_all(&own);
+    fs::create_dir_all(own.join("dosdevices")).map_err(err)?;
+    std::os::unix::fs::symlink(shared.join("drive_c"), own.join("drive_c")).map_err(err)?;
+    std::os::unix::fs::symlink("../drive_c", own.join("dosdevices/c:")).map_err(err)?;
+    std::os::unix::fs::symlink("/", own.join("dosdevices/z:")).map_err(err)?;
+    for f in SETTINGS {
+        fs::copy(shared.join(f), own.join(f)).map_err(|e| format!("its Windows setup, {f}: {e}"))?;
+    }
+    Ok(own)
+}
+
+/// Deletes a game: its file, and its own Windows settings. Its saves stay.
+pub fn delete(id: &str, file: &Path) -> std::io::Result<()> {
+    let _ = fs::remove_dir_all(setup_dir(id));
+    fs::remove_file(file)
+}
+
+/// Stopped when dropped, however the game ends.
+struct Helper(Child);
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn helper(mut c: Command) -> Result<Helper, String> {
+    use std::os::unix::process::CommandExt;
+    // Gone with Lobby too, when that's stopped from outside.
+    unsafe {
+        c.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            Ok(())
+        });
+    }
+    c.spawn().map(Helper).map_err(|e| format!("{}: {e}", c.get_program().to_string_lossy()))
+}
+
+/// Starts a game and waits for it: Flashpoint's server on ports of its own (Flashpoint itself
+/// may be open, or another game), the game's file handed to it, then the Flash player.
+pub fn run(id: &str) -> Result<ExitStatus, String> {
+    fetch(id, &|_| {})?;
+    let game = listed(&catalogue()?, id)?;
+    let free: Vec<TcpListener> = (0..3).map(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0))).collect::<Result<_, _>>().map_err(|e| format!("a free port: {e}"))?;
+    let ports: Vec<u16> = free.iter().filter_map(|l| l.local_addr().ok()).map(|a| a.port()).collect();
+    drop(free);
+    let &[proxy, zips, older] = &ports[..] else { return Err("no free port".into()) };
+
+    let mut c = part(&dir().join("Libraries/bin/php"), "Legacy");
+    // Its own addresses for files it lacks are redirects to https, which needs certificates.
+    if let Some(certificates) = ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem"].iter().find(|f| Path::new(f).is_file()) {
+        c.arg("-d").arg(format!("openssl.cafile={certificates}"));
+    }
+    c.arg("-S").arg(format!("127.0.0.1:{older}")).arg("router.php");
+    let _php = helper(c)?;
+    let mut c = part(&dir().join("Server/FlashpointGameServer"), "Server");
+    c.args(["-proxyPort", &proxy.to_string(), "-serverHttpPort", &zips.to_string(), "-externalLegacyPort", &older.to_string()]);
+    let _server = helper(c)?;
+    for port in [proxy, zips, older] {
+        answers(port)?;
+    }
+    if let Some((name, ..)) = &game.zip {
+        mount(zips, name)?;
+    }
+    let through = format!("http://127.0.0.1:{proxy}/");
+    let mut c = windows_part("wine", &setup(id)?);
+    c.arg(player()).arg(&game.address).env("http_proxy", &through).env("HTTP_PROXY", &through);
+    // The part Flashpoint adds to the player (FlashpointProxy) asks for this one.
+    c.env("FP_PROXY_PORT", proxy.to_string());
+    helper(c)?.0.wait().map_err(|e| format!("its Flash player: {e}"))
+}
+
+fn answers(port: u16) -> Result<(), String> {
+    let start = Instant::now();
+    while TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err() {
+        if start.elapsed() > Duration::from_secs(10) {
+            return Err("Flashpoint's server didn't start.".into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
+/// Has the server serve what's in a game's file, as Flashpoint's launcher does.
+fn mount(port: u16, name: &str) -> Result<(), String> {
+    let body = serde_json::json!({ "filePath": name }).to_string();
+    let ask = || -> std::io::Result<String> {
+        let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
+        s.set_read_timeout(Some(Duration::from_secs(20)))?;
+        write!(s, "POST /fpProxy/api/mountzip HTTP/1.0\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len())?;
+        let mut answer = String::new();
+        s.read_to_string(&mut answer)?;
+        Ok(answer)
+    };
+    match ask() {
+        Ok(a) if a.split_whitespace().nth(1) == Some("200") => Ok(()),
+        Ok(a) => Err(format!("Flashpoint's server couldn't open the game: {}", a.lines().last().unwrap_or_default())),
+        Err(e) => Err(format!("Flashpoint's server: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_an_older_games_file() {
+        assert_eq!(legacy_path("http://localflash/agony-the-portal/agony the portal.swf").as_deref(), Some("localflash/agony-the-portal/agony the portal.swf"));
+        assert_eq!(legacy_path("http://uploads.ungrounded.net/493000/493714_RPGx6.swf?f1241").as_deref(), Some("uploads.ungrounded.net/493000/493714_RPGx6.swf"));
+        assert_eq!(legacy_path("http://a/../../etc/passwd"), None);
+        assert_eq!(legacy_path(""), None);
+    }
+
+    #[test]
+    fn names_a_games_file_by_the_millisecond() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE game (id, launchCommand, activeDataId); CREATE TABLE game_data (id, launchCommand, size, sha256, dateAdded);
+             INSERT INTO game VALUES ('a', '', 1), ('b', 'http://x.com/b.swf', NULL), ('c', '', 2);
+             INSERT INTO game_data VALUES (1, 'http://x.com/a.swf', 5, 'AB', '2022-01-16T03:44:37.063Z'), (2, 'http://x.com/c.swf', 5, 'AB', '2022-01-16 03:44:37');",
+        )
+        .unwrap();
+        let a = listed(&db, "a").unwrap();
+        assert_eq!((a.zip.unwrap().0.as_str(), a.address.as_str()), ("a-1642304677063.zip", "http://x.com/a.swf"));
+        let b = listed(&db, "b").unwrap();
+        assert!(b.zip.is_none() && b.address == "http://x.com/b.swf");
+        assert_eq!(listed(&db, "c").unwrap().zip.unwrap().0, "c-1642304677000.zip");
+        assert!(listed(&db, "d").is_err());
+    }
+}

@@ -9,6 +9,7 @@ mod covers;
 mod drives;
 mod evdev;
 mod extras;
+mod flashpoint;
 mod fixing;
 mod guide;
 mod heal;
@@ -196,6 +197,16 @@ fn main() -> ExitCode {
         (Some("allow-sandbox"), []) => apparmor::allow(true).map(|()| println!("Lobby may start games now: its AppArmor profile is in /etc/apparmor.d/lobby.")),
         // How Play runs a game protected: `lobby sandbox <id> -- <command>`.
         (Some("sandbox"), _) if args.get(2).is_some_and(|a| a == "--") && args.len() > 3 => return in_sandbox(&args[1], &args[3..]),
+        // What Play runs for a Flash game: Flashpoint's player, for as long as the game is open.
+        (Some("flashpoint"), [id]) => {
+            return match flashpoint::run(id) {
+                Ok(status) => ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8),
+                Err(e) => {
+                    eprintln!("lobby: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         (Some("windows-saves"), words) => windows_saves(&words.join(" "), args.iter().any(|a| a == "--copy")),
         (Some("free"), []) if args.iter().any(|a| a == "--notify") => free_notify(),
         (Some("free"), []) if args.iter().any(|a| a == "--daily=off") => free::set_daily(false),
@@ -569,6 +580,16 @@ fn protection(query: &str, level: Option<&str>, args: &[String]) -> Result<(), S
     Ok(())
 }
 
+/// Gets a Flash game into Flashpoint (and Flashpoint, the first time), saying so.
+fn get_flash(p: &'static sources::flash::Pick) -> Result<(), String> {
+    if !flashpoint::installed() {
+        println!("Installing Flashpoint, which plays Flash games ({})…", flashpoint::SIZE);
+        flashpoint::install(&progress_printer())?;
+    }
+    println!("Downloading {}…", p.name);
+    flashpoint::fetch(p.id, &|_| {})
+}
+
 /// Runs a game's command in its sandbox and waits for it; exits as it did.
 fn in_sandbox(id: &str, command: &[String]) -> ExitCode {
     // A shortcut naming a game the library lost (deleted, say) still starts it, at Standard.
@@ -845,6 +866,14 @@ fn play(query: &str) -> Result<(), String> {
     let plan = match launch::plan(&game) {
         launch::Plan::Run { how, command, cwd, protect } => (how, command, cwd, protect),
         launch::Plan::Cannot(why) => return Err(format!("{}: {why}", game.name)),
+        launch::Plan::GetFlash(p) => {
+            get_flash(p)?;
+            if let Some(g) = lib.get_mut(&game.id) {
+                sources::flash::is_here(g);
+            }
+            lib.save()?;
+            return play(query);
+        }
         launch::Plan::NeedsClient { client, .. } => {
             let client = clients::by_id(client).ok_or("unknown store app")?;
             println!("{} only starts with the {}. Installing it (its installer opens: follow it, then sign in)…", game.name, client.name);
@@ -939,8 +968,11 @@ fn install(query: &str) -> Result<(), String> {
         println!("{} is installed: lobby play \"{}\" starts it. {}", app.app, game.name, app.first_time_plain);
         return Ok(());
     }
-    if let Some(p) = sources::flash::offered(&game).filter(|p| p.install.is_none()) {
-        return Err(format!("{} isn't one Lobby may download: it plays in your browser, at {}.", game.name, p.page));
+    if let launch::Plan::GetFlash(p) = launch::plan(&game) {
+        get_flash(p)?;
+        scan()?;
+        println!("{} is here: lobby play \"{}\" starts it.", game.name, game.name);
+        return Ok(());
     }
     println!("Installing {}…", game.name);
     let placed = install::place(&game, &progress_printer())?;
@@ -970,6 +1002,7 @@ fn how_json(query: &str) -> Result<(), String> {
         launch::Plan::BattleNet { launch, .. } => (sandbox::wrap(game, battlenet::command(&launch)), None),
         launch::Plan::SetUp(folder) => return Err(format!("{}: gamefix sets {} up first.", game.name, folder.display())),
         launch::Plan::NeedsClient { client, .. } => return Err(format!("{}: the {} isn't installed yet (Play installs it).", game.name, clients::by_id(client).map_or("store app", |c| c.name))),
+        launch::Plan::GetFlash(_) => return Err(format!("{}: it isn't downloaded into Flashpoint yet (Play does that).", game.name)),
         launch::Plan::Cannot(why) => return Err(why),
     };
     println!("{}", serde_json::json!({ "command": command, "cwd": cwd }));
@@ -1010,6 +1043,7 @@ fn how(query: &str) -> Result<(), String> {
             let c = clients::by_id(client);
             println!("{}: only starts with the {}; Lobby installs it into {} first, then runs {} there.", game.name, c.map_or("store app", |c| c.name), c.map(|c| c.prefix().display().to_string()).unwrap_or_default(), program.display());
         }
+        launch::Plan::GetFlash(p) => println!("{}: {}\n  then: {}\n  protected: {}", game.name, launch::plan(game).describe(), flashpoint::command(p.id).join(" "), sandbox::summary(game)),
         launch::Plan::Cannot(why) => {
             println!("{}: {why}", game.name);
             let extras = install::extras(game);

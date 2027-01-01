@@ -23,6 +23,8 @@ pub enum How {
     Folder(PathBuf),
     /// A game lobby found on a drive: its own folder (checked by `found_folder`).
     Found(PathBuf),
+    /// A Flash game's file in Flashpoint.
+    Flashpoint(PathBuf),
     /// Not lobby's to uninstall: why.
     Not(String),
 }
@@ -64,7 +66,7 @@ fn split(game: &Game, how: &How) -> (Game, Option<Game>) {
         How::Steam(_) => game.entries.iter().filter(|e| e.source == Source::Steam).filter_map(|e| e.folder.clone()).collect(),
         How::SteamCopy(f, _) | How::Found(f) => vec![f.clone()],
         How::Folder(f) => std::iter::once(f.clone()).chain(installed_elsewhere(f).and_then(Result::ok)).collect(),
-        How::Not(_) => Vec::new(),
+        How::Flashpoint(_) | How::Not(_) => Vec::new(),
     };
     places.retain(|p| p.components().count() > 2);
     let located = |e: &Entry| [e.folder.as_deref(), e.program.as_deref(), e.prefix.as_deref()].into_iter().flatten().next().is_some();
@@ -96,11 +98,18 @@ pub fn describe(game: &Game, how: &How) -> String {
             None => format!("deletes {} (lobby or gamefix put it there)", f.display()),
         },
         How::Found(f) => format!("deletes {} (found on your drive)", f.display()),
+        How::Flashpoint(f) => format!("deletes its file in Flashpoint, {} (its saves stay)", f.display()),
         How::Not(why) => why.clone(),
     }
 }
 
 pub fn how(game: &Game) -> How {
+    if let Some(p) = crate::sources::flash::in_flashpoint(game) {
+        return match crate::flashpoint::files(std::iter::once(p.id)).pop() {
+            Some((_, file)) => How::Flashpoint(file),
+            None => How::Not("It isn't downloaded: Flashpoint gets it when you play.".into()),
+        };
+    }
     if let Some((store, id)) = crate::stores::installed_in(game) {
         return How::Store(store, id);
     }
@@ -349,6 +358,11 @@ fn uninstall_one(game: &Game, how: &How, all: &[Game], with_prefix: bool, severa
             }
             crate::launch::start("Steam", &["steam".into(), format!("steam://uninstall/{id}")], None, &crate::store::log_file(&game.id))?;
             return Ok(vec![if several { "Steam asks you to confirm, then uninstalls its Steam copy." } else { "Steam asks you to confirm, then uninstalls it." }.into()]);
+        }
+        How::Flashpoint(f) => {
+            let pick = crate::sources::flash::in_flashpoint(game).ok_or("It isn't a game of Flashpoint's.")?;
+            crate::flashpoint::delete(pick.id, f).map_err(|e| format!("Couldn't delete {}: {e}", f.display()))?;
+            return Ok(vec![format!("✓ Deleted {}. Its saves stay, for when you play it again.", f.display())]);
         }
         How::Not(why) => return Err(why.clone()),
     };

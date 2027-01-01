@@ -280,9 +280,10 @@ fn cache_file() -> PathBuf {
     cache.join("lobby/artwork.json")
 }
 
-/// Adds a cover (and, when sure, the right name) to every game that has none.
+/// Adds a cover (and, when sure, the right name) to every game that has none. Not Flashpoint's
+/// Flash games: nothing tells their "Flight" or "Inferno" from another game of that name.
 pub fn fill(home: &Home, games: &mut [Game]) {
-    let wanted: Vec<usize> = (0..games.len()).filter(|&i| matches!(games[i].kind, Kind::Game | Kind::Download) && games[i].cover().is_none() && !games[i].gone).collect();
+    let wanted: Vec<usize> = (0..games.len()).filter(|&i| matches!(games[i].kind, Kind::Game | Kind::Download) && games[i].cover().is_none() && !games[i].gone && crate::sources::flash::in_flashpoint(&games[i]).is_none()).collect();
     if wanted.is_empty() {
         return;
     }
