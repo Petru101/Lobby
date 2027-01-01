@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+use crate::flashpoint_java;
 use crate::flashpoint_plugins;
 use crate::flashpoint_programs::{self, Program};
 
@@ -126,6 +127,13 @@ fn entry_text(flashpoint: &Path, lobby: &str) -> String {
     format!("[Desktop Entry]\nType=Application\nName=Flashpoint Archive\nComment=An archive of games and animations from the web\nExec=\"{lobby}\" flashpoint\nTryExec={at}/start-flashpoint.sh\nPath={at}\nIcon={at}/Launcher/icon.svg\nCategories=Game;\nKeywords=flash;games;animations;\nStartupWMClass=flashpoint-launcher\n")
 }
 
+/// What Java games need, before one is looked for: without it they count as not startable.
+fn java() {
+    if let Err(e) = flashpoint_java::serve(&dir()) {
+        crate::log::line(&format!("Flashpoint's Java: {e}"));
+    }
+}
+
 /// Opens Flashpoint itself, its whole archive (its app-menu entry does this).
 pub fn open() -> Result<(), String> {
     if !installed() {
@@ -137,6 +145,7 @@ pub fn open() -> Result<(), String> {
     if let Err(e) = flashpoint_plugins::serve(&dir(), &crate::sandbox::installed_lobby()) {
         crate::log::line(&format!("Flashpoint's plugins: {e}"));
     }
+    java();
     // Its script leaves the launcher running and ends.
     let script = dir().join("start-flashpoint.sh");
     match Command::new(&script).stdin(Stdio::null()).status() {
@@ -246,6 +255,7 @@ pub fn files<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<(&'a str, PathBuf)> 
     if !installed() {
         return Vec::new();
     }
+    java();
     let Ok(db) = catalogue() else { return Vec::new() };
     ids.filter_map(|id| Some((id, file_of(&listed(&db, id).ok()?).filter(|f| f.is_file())?))).collect()
 }
@@ -447,6 +457,7 @@ fn helper(mut c: Command) -> Result<Helper, String> {
 /// may be open, or another game), the game's file handed to it, then the game's program.
 pub fn run(id: &str) -> Result<ExitStatus, String> {
     fetch(id, &|_| {})?;
+    java();
     let game = listed(&catalogue()?, id)?;
     // Without its plugin a game may still show something.
     if let Err(e) = flashpoint_plugins::get(&dir(), &game.kinds) {

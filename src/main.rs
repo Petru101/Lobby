@@ -10,6 +10,7 @@ mod drives;
 mod evdev;
 mod extras;
 mod flashpoint;
+mod flashpoint_java;
 mod flashpoint_plugins;
 mod flashpoint_programs;
 mod fixing;
