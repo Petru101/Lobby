@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+use crate::flashpoint_plugins;
 use crate::flashpoint_programs::{self, Program};
 
 /// Flashpoint Infinity 14.0.3 for Linux, linked from flashpointarchive.org/downloads, which
@@ -133,6 +134,9 @@ pub fn open() -> Result<(), String> {
     if crate::apparmor::blocked_here() {
         return Err("Ubuntu only lets programs it knows make the kind of sandbox Flashpoint runs in. Allow Lobby first: press Play on a game in Lobby's window, or run `lobby allow-sandbox`.".into());
     }
+    if let Err(e) = flashpoint_plugins::serve(&dir(), &crate::sandbox::installed_lobby()) {
+        crate::log::line(&format!("Flashpoint's plugins: {e}"));
+    }
     // Its script leaves the launcher running and ends.
     let script = dir().join("start-flashpoint.sh");
     match Command::new(&script).stdin(Stdio::null()).status() {
@@ -174,6 +178,8 @@ struct Listed {
     address: String,
     title: String,
     by: String,
+    /// What it was made with ("Flash; HTML5").
+    kinds: String,
     /// What starts it, for a game (not an animation) Flashpoint can start on Linux.
     program: Option<Program>,
 }
@@ -185,7 +191,7 @@ fn catalogue() -> Result<rusqlite::Connection, String> {
 fn listed(db: &rusqlite::Connection, id: &str) -> Result<Listed, String> {
     // A game's file is named after when it was added, in milliseconds.
     let sql = "SELECT g.launchCommand, d.launchCommand, d.size, d.sha256, strftime('%s', d.dateAdded), substr(d.dateAdded, 20),
-               g.title, g.developer, CASE g.library WHEN 'arcade' THEN coalesce(nullif(d.applicationPath, ''), g.applicationPath) END
+               g.title, g.developer, CASE g.library WHEN 'arcade' THEN coalesce(nullif(d.applicationPath, ''), g.applicationPath) END, g.platformsStr
                FROM game g LEFT JOIN game_data d ON d.id = g.activeDataId WHERE g.id = ?1";
     db.query_row(sql, [id], |r| {
         let (own, packed, size, sha, seconds, rest): (String, Option<String>, Option<u64>, Option<String>, Option<String>, Option<String>) = (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?);
@@ -201,7 +207,7 @@ fn listed(db: &rusqlite::Connection, id: &str) -> Result<Listed, String> {
             Some(_) => flashpoint_programs::words(&command).into_iter().find(|w| w.starts_with("http")).unwrap_or_default(),
         };
         let program = program.filter(|_| address.starts_with("http"));
-        Ok(Listed { zip, command, address, title: r.get(6)?, by: r.get::<_, Option<String>>(7)?.unwrap_or_default(), program })
+        Ok(Listed { zip, command, address, title: r.get(6)?, by: r.get::<_, Option<String>>(7)?.unwrap_or_default(), kinds: r.get::<_, Option<String>>(9)?.unwrap_or_default(), program })
     })
     .map_err(|e| format!("Flashpoint's catalogue doesn't have it ({e})."))
 }
@@ -442,6 +448,11 @@ fn helper(mut c: Command) -> Result<Helper, String> {
 pub fn run(id: &str) -> Result<ExitStatus, String> {
     fetch(id, &|_| {})?;
     let game = listed(&catalogue()?, id)?;
+    // Without its plugin a game may still show something.
+    if let Err(e) = flashpoint_plugins::get(&dir(), &game.kinds) {
+        crate::log::line(&format!("{}: {e}", game.title));
+        eprintln!("lobby: {e}");
+    }
     let free: Vec<TcpListener> = (0..3).map(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0))).collect::<Result<_, _>>().map_err(|e| format!("a free port: {e}"))?;
     let ports: Vec<u16> = free.iter().filter_map(|l| l.local_addr().ok()).map(|a| a.port()).collect();
     drop(free);
@@ -568,10 +579,10 @@ mod tests {
     fn names_a_games_file_by_the_millisecond() {
         let db = rusqlite::Connection::open_in_memory().unwrap();
         db.execute_batch(
-            r#"CREATE TABLE game (id, launchCommand, activeDataId, title, developer, library, applicationPath, lastPlayed);
+            r#"CREATE TABLE game (id, launchCommand, activeDataId, title, developer, library, applicationPath, platformsStr, lastPlayed);
              CREATE TABLE game_data (id, gameId, launchCommand, size, sha256, dateAdded, parameters, applicationPath, presentOnDisk, path);
-             INSERT INTO game VALUES ('a', '', 1, 'A', 'Ann', 'arcade', '', NULL), ('b', 'http://x.com/b.swf', NULL, 'B', NULL, 'arcade', 'FPSoftware\Flash\flashplayer_32_sa.exe', '2027-01-01'),
-             ('c', '', 2, 'C', '', 'theatre', '', '2027-01-01');
+             INSERT INTO game VALUES ('a', '', 1, 'A', 'Ann', 'arcade', '', 'Flash', NULL), ('b', 'http://x.com/b.swf', NULL, 'B', NULL, 'arcade', 'FPSoftware\Flash\flashplayer_32_sa.exe', 'Flash', '2027-01-01'),
+             ('c', '', 2, 'C', '', 'theatre', '', NULL, '2027-01-01');
              INSERT INTO game_data VALUES (1, 'a', '"http://x.com/a.swf" ', 5, 'AB', '2022-01-16T03:44:37.063Z', NULL, 'FPSoftware/Flash/flashplayer_32_sa.exe', 1, 'a.zip'),
              (2, 'c', 'http://x.com/c.html', 5, 'AB', '2022-01-16 03:44:37', '', 'FPSoftware\fpnavigator-portable\FPNavigator.exe', 0, NULL);"#,
         )

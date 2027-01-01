@@ -10,6 +10,7 @@ mod drives;
 mod evdev;
 mod extras;
 mod flashpoint;
+mod flashpoint_plugins;
 mod flashpoint_programs;
 mod fixing;
 mod guide;
@@ -210,6 +211,8 @@ fn main() -> ExitCode {
                 }
             }
         }
+        // What Flashpoint's launcher runs to get plugins.
+        (Some("flashpoint-plugins"), words) => flashpoint_plugins::manage(&flashpoint::dir(), &words.iter().map(|w| w.to_string()).collect::<Vec<_>>()),
         (Some("windows-saves"), words) => windows_saves(&words.join(" "), args.iter().any(|a| a == "--copy")),
         (Some("free"), []) if args.iter().any(|a| a == "--notify") => free_notify(),
         (Some("free"), []) if args.iter().any(|a| a == "--daily=off") => free::set_daily(false),
