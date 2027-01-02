@@ -208,6 +208,17 @@ pub fn is_flash(game: &Game) -> bool {
 pub fn add(entries: &mut Vec<Entry>) {
     add_with(entries, &crate::flashpoint::files(PICKS.iter().map(|p| p.id)));
     add_kept(entries, crate::flashpoint::kept());
+    add_times(entries, &crate::flashpoint::times());
+}
+
+/// What was played in Flashpoint's own window counts as played here too.
+fn add_times(entries: &mut [Entry], times: &std::collections::HashMap<String, (u64, u64)>) {
+    for e in entries {
+        let time = e.keys.iter().find_map(|k| times.iter().find(|(id, _)| *k == key(id)).map(|(_, t)| *t));
+        if let Some((last, seconds)) = time {
+            (e.last_played, e.playtime) = (Some(last), Some(seconds));
+        }
+    }
 }
 
 fn add_kept(entries: &mut Vec<Entry>, kept: Vec<crate::flashpoint::Kept>) {
@@ -266,6 +277,12 @@ mod tests {
         let g = games.iter().find(|g| g.name == "Bloons").unwrap();
         assert_eq!((g.kind, flashpoint_id(g), is_flash(g), of_game(g)), (Kind::Game, Some(bloons), true, None));
         assert_eq!(flashpoint_id(games.iter().find(|g| g.name == "QWOP").unwrap()), Some(qwop));
+        // Played in Flashpoint: an offer too, its file since deleted.
+        let mut entries = Vec::new();
+        add_with(&mut entries, &[]);
+        add_times(&mut entries, &[(qwop.to_string(), (1000, 60))].into());
+        let played: Vec<_> = entries.iter().filter(|e| e.last_played.is_some()).map(|e| (e.name.as_str(), e.last_played, e.playtime)).collect();
+        assert_eq!(played, [("QWOP", Some(1000), Some(60))]);
     }
 
     #[test]

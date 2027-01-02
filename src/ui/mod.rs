@@ -493,6 +493,10 @@ struct Ui {
     /// Continue playing: the games played last, above the grid.
     recent: gtk::FlowBox,
     recent_box: gtk::Box,
+    /// Its headings (Online's are "Played" and "Not played yet"), and what scrolls it sideways.
+    recent_title: gtk::Label,
+    all_title: gtk::Label,
+    recent_view: gtk::Viewport,
     /// The recent games shown now (the first few of the page and source picked).
     recent_shown: RefCell<Vec<String>>,
     measuring: Cell<bool>,
@@ -659,7 +663,8 @@ fn build(app: &adw::Application) {
         .activate_on_single_click(true)
         .halign(gtk::Align::Start)
         .build();
-    let recent_scroll = gtk::ScrolledWindow::builder().child(&recent).vscrollbar_policy(gtk::PolicyType::Never).hscrollbar_policy(gtk::PolicyType::Automatic).propagate_natural_height(true).build();
+    let recent_view = gtk::Viewport::builder().child(&recent).build();
+    let recent_scroll = gtk::ScrolledWindow::builder().child(&recent_view).vscrollbar_policy(gtk::PolicyType::Never).hscrollbar_policy(gtk::PolicyType::Automatic).propagate_natural_height(true).build();
     // The headings start where the covers do: the cards have 6 px of padding.
     let recent_title = gtk::Label::builder().label("Continue playing").xalign(0.0).margin_start(6).build();
     recent_title.add_css_class("title-4");
@@ -719,7 +724,7 @@ fn build(app: &adw::Application) {
     toasts.set_child(Some(&toolbar));
     window.set_content(Some(&toasts));
 
-    let ui = Rc::new(Ui { window: window.clone(), count, toasts, stack, flow: flow.clone(), search: search.clone(), rescan_button: rescan_button.clone(), lib: RefCell::new(Library::load().unwrap_or_default()), sort_keys: RefCell::default(), fills: Cell::new(0), later: RefCell::default(), cards: RefCell::default(), recent_cards: RefCell::default(), recent_order: RefCell::default(), busy_asked: Cell::new(false), busy_turn: Cell::new(0), page: Cell::new(Page::Installed), origin: Cell::new(Origin::All), online_info: online_info.clone(), leftovers: RefCell::default(), leftover_banner: leftover_banner.clone(), closed: RefCell::default(), closed_banner: closed_banner.clone(), read_only_banner: read_only_banner.clone(), online_warnings: RefCell::default(), failures_seen: Cell::new(crate::store::now()), opened: crate::store::now(), steam_shown: RefCell::default(), steam_log: Cell::new((0, 0)), offer_leftover: RefCell::default(), pages: RefCell::default(), pad_return: RefCell::default(), pad_closing: Cell::new(false), pad_pending: Cell::new(None), origins: RefCell::default(), sort: Cell::new(Sort::load()), facts: RefCell::default(), values: RefCell::default(), recent: recent.clone(), recent_box: recent_box.clone(), recent_shown: RefCell::default(), measuring: Cell::new(false), show: Cell::new(Show::load()), running: RefCell::default(), run_widgets: RefCell::default(), looking_for_running: Cell::new(false), scanning: Cell::new(false), scan_again: Cell::new(false), refreshing_stores: Cell::new(false), free_button: free_button.clone(), installing: RefCell::default(), bars: RefCell::default(), just_installed: RefCell::default(), downloading: RefCell::default(), looking_for_downloads: Cell::new(false), asked_apparmor: Cell::new(false), steam_watch: RefCell::default(), steam_installed: RefCell::default(), steam_looking: Cell::new(false), flashpoint_watch: RefCell::default(), flashpoint_games: RefCell::default(), flashpoint_looking: Cell::new(false), scans: Cell::new(0), uninstalled: RefCell::default(), deleting: RefCell::default(), saves_offered: RefCell::default(), open_page: RefCell::default(), page_buttons: RefCell::default(), download_rows: RefCell::default(), busy, busy_label, busy_spinner });
+    let ui = Rc::new(Ui { window: window.clone(), count, toasts, stack, flow: flow.clone(), search: search.clone(), rescan_button: rescan_button.clone(), lib: RefCell::new(Library::load().unwrap_or_default()), sort_keys: RefCell::default(), fills: Cell::new(0), later: RefCell::default(), cards: RefCell::default(), recent_cards: RefCell::default(), recent_order: RefCell::default(), busy_asked: Cell::new(false), busy_turn: Cell::new(0), page: Cell::new(Page::Installed), origin: Cell::new(Origin::All), online_info: online_info.clone(), leftovers: RefCell::default(), leftover_banner: leftover_banner.clone(), closed: RefCell::default(), closed_banner: closed_banner.clone(), read_only_banner: read_only_banner.clone(), online_warnings: RefCell::default(), failures_seen: Cell::new(crate::store::now()), opened: crate::store::now(), steam_shown: RefCell::default(), steam_log: Cell::new((0, 0)), offer_leftover: RefCell::default(), pages: RefCell::default(), pad_return: RefCell::default(), pad_closing: Cell::new(false), pad_pending: Cell::new(None), origins: RefCell::default(), sort: Cell::new(Sort::load()), facts: RefCell::default(), values: RefCell::default(), recent: recent.clone(), recent_box: recent_box.clone(), recent_title: recent_title.clone(), all_title: all_title.clone(), recent_view: recent_view.clone(), recent_shown: RefCell::default(), measuring: Cell::new(false), show: Cell::new(Show::load()), running: RefCell::default(), run_widgets: RefCell::default(), looking_for_running: Cell::new(false), scanning: Cell::new(false), scan_again: Cell::new(false), refreshing_stores: Cell::new(false), free_button: free_button.clone(), installing: RefCell::default(), bars: RefCell::default(), just_installed: RefCell::default(), downloading: RefCell::default(), looking_for_downloads: Cell::new(false), asked_apparmor: Cell::new(false), steam_watch: RefCell::default(), steam_installed: RefCell::default(), steam_looking: Cell::new(false), flashpoint_watch: RefCell::default(), flashpoint_games: RefCell::default(), flashpoint_looking: Cell::new(false), scans: Cell::new(0), uninstalled: RefCell::default(), deleting: RefCell::default(), saves_offered: RefCell::default(), open_page: RefCell::default(), page_buttons: RefCell::default(), download_rows: RefCell::default(), busy, busy_label, busy_spinner });
 
     let mut group: Option<gtk::ToggleButton> = None;
     for (page, name, label, tip) in Page::ALL {
@@ -770,7 +775,10 @@ fn build(app: &adw::Application) {
     online_info.connect_clicked(move |_| u.about_online());
 
     let u = ui.clone();
-    flow.set_filter_func(move |child| u.lib.borrow().games.iter().find(|g| g.id == child.widget_name()).is_some_and(|g| u.shows(g)));
+    flow.set_filter_func(move |child| u.lib.borrow().games.iter().find(|g| g.id == child.widget_name()).is_some_and(|g| u.shows(g) && !u.above(g)));
+    // Played games on Online wrap in as many columns as the grid.
+    let u = ui.clone();
+    flow.connect_max_children_per_line_notify(move |_| u.lay_out_recent());
     let u = ui.clone();
     flow.set_sort_func(move |a, b| {
         // Each card's name and whether it's only owned, worked out once per fill (`sort_keys`):
@@ -817,6 +825,11 @@ fn build(app: &adw::Application) {
     });
     let u = ui.clone();
     recent.set_sort_func(move |a, b| {
+        if u.page.get() == Page::Online {
+            let facts = u.facts.borrow();
+            let last = |c: &gtk::FlowBoxChild| std::cmp::Reverse(facts.get(c.widget_name().as_str()).map_or(0, |f| f.last));
+            return last(a).cmp(&last(b)).into();
+        }
         let order = u.recent_order.borrow();
         let at = |c: &gtk::FlowBoxChild| order.iter().position(|id| *id == c.widget_name());
         at(a).cmp(&at(b)).into()
@@ -1311,10 +1324,51 @@ fn snapshot_for_checking(ui: &Rc<Ui>) {
 }
 
 impl Ui {
+    fn is_played(&self, g: &Game) -> bool {
+        self.facts.borrow().get(&g.id).is_some_and(|f| f.last > 0)
+    }
+
+    /// Whether the page has the game: Online also the Flash games played that aren't on
+    /// Lobby's list (got in Flashpoint), so it shows every one tried.
+    fn on_page(&self, g: &Game) -> bool {
+        let page = self.page.get();
+        page.wants(g) || (page == Page::Online && g.kind == Kind::Game && crate::sources::flash::is_flash(g) && self.is_played(g))
+    }
+
+    /// Whether the page shows the game above the grid and not in it: Online's played ones.
+    fn above(&self, g: &Game) -> bool {
+        self.page.get() == Page::Online && self.is_played(g)
+    }
+
+    /// The games above the grid: one row scrolling sideways, or on Online all those played, in
+    /// rows like the grid's.
+    fn lay_out_recent(&self) {
+        let online = self.page.get() == Page::Online;
+        let (least, most) = if online { (0, self.flow.max_children_per_line()) } else { (RECENT_SHOWN as u32, RECENT_SHOWN as u32) };
+        if self.recent.max_children_per_line() != most || self.recent.min_children_per_line() != least {
+            self.recent.set_min_children_per_line(least);
+            self.recent.set_max_children_per_line(most);
+        }
+        // What scrolls sideways would give it the height of a single row.
+        let wrapped = self.recent_view.child().is_none();
+        if online != wrapped {
+            if online {
+                self.recent_view.set_child(None::<&gtk::Widget>);
+                self.recent_box.insert_child_after(&self.recent, Some(&self.recent_title));
+            } else {
+                self.recent_box.remove(&self.recent);
+                self.recent_view.set_child(Some(&self.recent));
+            }
+            self.recent_title.set_label(if online { "Played" } else { "Continue playing" });
+            self.all_title.set_label(if online { "Not played yet" } else { "All games" });
+            self.recent.invalidate_sort();
+        }
+    }
+
     fn shows(&self, g: &Game) -> bool {
         let page = self.page.get();
         let origin = self.origin.get();
-        if g.gone || g.missing || !(page.wants(g) || page == Page::Downloads && self.is_just_installed(&g.id)) || !(origin == Origin::All || Origin::of(g) == origin) || !self.show.get().lets_through(g) {
+        if g.gone || g.missing || !(self.on_page(g) || page == Page::Downloads && self.is_just_installed(&g.id)) || !(origin == Origin::All || Origin::of(g) == origin) || !self.show.get().lets_through(g) {
             return false;
         }
         let q = self.search.text().to_lowercase();
@@ -1567,7 +1621,7 @@ impl Ui {
             (format!("The first time you press Play on one, Lobby asks to install Flashpoint ({}). After that, each game is downloaded the first time you play it.", crate::flashpoint::SIZE), "Once it's installed, open")
         };
         let text = format!(
-            "This page is a list of free games worth trying. They aren't installed: nothing is downloaded until you choose to play one. The ones you've downloaded are on the Installed page too.\n\n\
+            "This page is a list of free games worth trying. They aren't installed: nothing is downloaded until you choose to play one. The ones you've played are at the top, with any other Flash games you've played. The ones you've downloaded are on the Installed page too.\n\n\
              The Flash games are old browser games, picked by hand. They play in Flashpoint, a free archive that keeps them working. {flashpoint}\n\n\
              Flashpoint has about 200,000 more games and animations. {open} Flashpoint Archive from your app menu to look through them. Nearly all the games you play there show up in Lobby too, on the Installed page.\n\n\
              Roblox isn't a Flash game: it plays through Sober, a free app Lobby can install."
@@ -1585,7 +1639,7 @@ impl Ui {
         // Only the sources with games on this page; back to all when the one picked has none.
         let page = self.page.get();
         let show = self.show.get();
-        let on_page: Vec<Origin> = self.lib.borrow().games.iter().filter(|g| !g.gone && !g.missing && page.wants(g) && show.lets_through(g)).map(Origin::of).collect();
+        let on_page: Vec<Origin> = self.lib.borrow().games.iter().filter(|g| !g.gone && !g.missing && self.on_page(g) && show.lets_through(g)).map(Origin::of).collect();
         let mut fallback = None;
         for (origin, button) in self.origins.borrow().iter() {
             let any = *origin == Origin::All || on_page.contains(origin);
@@ -1602,13 +1656,17 @@ impl Ui {
         self.flow.invalidate_filter();
         covers::look_again();
         let lib = self.lib.borrow();
-        // Continue playing: on Installed and Library, while not searching.
-        let recent: Vec<String> = if page == Page::Downloads || !self.search.text().is_empty() {
+        // Continue playing: on Installed and Library, while not searching. Online: every one played.
+        self.lay_out_recent();
+        let recent: Vec<String> = if page == Page::Online {
+            lib.games.iter().filter(|g| self.shows(g) && self.above(g)).map(|g| g.id.clone()).collect()
+        } else if page == Page::Downloads || !self.search.text().is_empty() {
             Vec::new()
         } else {
             self.recent_order.borrow().iter().filter(|id| lib.games.iter().any(|g| g.id == **id && self.shows(g))).take(RECENT_SHOWN).cloned().collect()
         };
         self.recent_box.set_visible(!recent.is_empty());
+        self.all_title.set_visible(lib.games.iter().any(|g| self.shows(g) && !self.above(g)));
         self.recent_shown.replace(recent);
         self.recent.invalidate_filter();
         let shown = lib.games.iter().filter(|g| self.shows(g)).count();
@@ -2360,17 +2418,20 @@ impl Ui {
     }
 
     /// Continue playing: installed games by when they were played, the newest first, favourites
-    /// before the rest. Says which cards were taken out or made again.
+    /// before the rest. And Online's played ones, in Lobby's list or not, installed or not. Says
+    /// which cards were taken out or made again.
     fn fill_recent(self: &Rc<Self>) -> Vec<String> {
         let lib = self.lib.borrow();
         let facts = self.facts.borrow();
         let mut recent: Vec<&Game> = lib.games.iter().filter(|g| g.kind == Kind::Game && !g.gone && !g.missing && facts.get(&g.id).is_some_and(|f| f.last > 0)).collect();
         recent.sort_by_key(|g| (!g.favourite, std::cmp::Reverse(facts[&g.id].last)));
         recent.truncate(40);
+        let order: Vec<String> = recent.iter().map(|g| g.id.clone()).collect();
+        let online = lib.games.iter().filter(|g| !g.gone && !g.missing && facts.get(&g.id).is_some_and(|f| f.last > 0) && (Page::Online.wants(g) || (g.kind == Kind::Game && crate::sources::flash::is_flash(g))) && !order.contains(&g.id));
+        recent.extend(online);
         drop(facts);
         let out = self.take_out_changed(&self.recent, &self.recent_cards, &recent);
-        let order: Vec<String> = recent.iter().map(|g| g.id.clone()).collect();
-        if self.recent_order.replace(order.clone()) != order {
+        if self.recent_order.replace(order.clone()) != order || self.page.get() == Page::Online {
             self.recent.invalidate_sort();
         }
         for g in recent {

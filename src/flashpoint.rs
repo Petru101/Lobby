@@ -4,6 +4,7 @@
 //! the games were on), not its launcher, which would open its whole window each time and stay
 //! open after the game. A game's file comes from Flashpoint's server the first time it's played.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -299,6 +300,19 @@ pub fn is_id(word: &str) -> bool {
 
 fn played(db: &rusqlite::Connection) -> rusqlite::Result<Vec<String>> {
     db.prepare("SELECT id FROM game WHERE library = 'arcade' AND lastPlayed > ''")?.query_map([], |r| r.get(0))?.collect()
+}
+
+/// The games played in Flashpoint's own window: when last, and for how many seconds in all.
+pub fn times() -> HashMap<String, (u64, u64)> {
+    if !installed() {
+        return HashMap::new();
+    }
+    catalogue().and_then(|db| times_in(&db).map_err(|e| e.to_string())).unwrap_or_default()
+}
+
+fn times_in(db: &rusqlite::Connection) -> rusqlite::Result<HashMap<String, (u64, u64)>> {
+    let rows: Vec<(String, String, Option<u64>)> = db.prepare("SELECT id, lastPlayed, playtime FROM game WHERE lastPlayed > ''")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+    Ok(rows.into_iter().filter_map(|(id, last, seconds)| Some((id, (crate::library::unix_time(&last)?, seconds.unwrap_or(0))))).collect())
 }
 
 /// Who made a game, as Flashpoint has it.
