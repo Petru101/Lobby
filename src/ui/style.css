@@ -135,13 +135,16 @@ flowboxchild.just-installed .play-button {
   border-radius: 99px;
 }
 
-/* A game owned but not installed, in Library. */
+/* A game not installed, in Library: owned, or a download (in color on its own page). */
 flowboxchild.not-installed .cover > picture:not(.cover-backdrop),
-flowboxchild.not-installed .cover-placeholder {
+flowboxchild.not-installed .cover-placeholder,
+flowbox.library > flowboxchild.download .cover > picture:not(.cover-backdrop),
+flowbox.library > flowboxchild.download .cover-placeholder {
   filter: grayscale(0.85) contrast(0.7) brightness(1.15);
 }
 
-flowboxchild.not-installed .cover > picture.cover-backdrop {
+flowboxchild.not-installed .cover > picture.cover-backdrop,
+flowbox.library > flowboxchild.download .cover > picture.cover-backdrop {
   filter: blur(14px) brightness(0.8) grayscale(0.85);
 }
 

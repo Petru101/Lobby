@@ -162,7 +162,7 @@ enum Page {
 impl Page {
     const ALL: [(Page, &'static str, &'static str, &'static str); 4] = [
         (Page::Installed, "installed", "Installed", "Games ready to play on this computer"),
-        (Page::Library, "library", "Library", "Every game you have: installed, and owned on Epic or GOG but not installed (sign in with Accounts)"),
+        (Page::Library, "library", "Library", "Every game you have: installed, downloaded, and owned in your stores. Searching looks through all of them, and the Online page's too"),
         (Page::Downloads, "downloads", "Downloads", "Downloaded but not installed yet"),
         (Page::Online, "online", "Online", "Free games: hand-picked Flash games, which play in Flashpoint, and Roblox through an app of its own"),
     ];
@@ -171,8 +171,9 @@ impl Page {
         let online = crate::sources::apps::of_game(g).is_some() || crate::sources::flash::of_game(g).is_some();
         match self {
             Page::Installed => g.kind == Kind::Game,
-            // An online game not installed is the Online page's, not something owned.
-            Page::Library => g.kind == Kind::Game || (g.kind == Kind::Owned && !online),
+            // An online game not installed is the Online page's, not something owned (searching
+            // finds it here too: `Ui::on_page`).
+            Page::Library => matches!(g.kind, Kind::Game | Kind::Download | Kind::WrongSystem) || (g.kind == Kind::Owned && !online),
             Page::Downloads => matches!(g.kind, Kind::Download | Kind::WrongSystem),
             Page::Online => online && matches!(g.kind, Kind::Game | Kind::Owned),
         }
@@ -438,7 +439,10 @@ struct Ui {
     search: gtk::SearchEntry,
     rescan_button: gtk::Button,
     lib: RefCell<Library>,
-    /// Each card's lowercase name and whether its game is only owned, for sorting (made by fill).
+    /// The page a search was started from, to go back to once it's cleared: searching happens in
+    /// Library, which has every game. None once a page is pressed.
+    searched_from: Cell<Option<Page>>,
+    /// Each card's lowercase name and whether its game isn't installed, for sorting (made by fill).
     sort_keys: RefCell<std::collections::HashMap<String, (String, bool)>>,
     /// How many times the cards were made: the other pages' cards, made after, stop when it moves on.
     fills: Cell<u32>,
@@ -724,7 +728,7 @@ fn build(app: &adw::Application) {
     toasts.set_child(Some(&toolbar));
     window.set_content(Some(&toasts));
 
-    let ui = Rc::new(Ui { window: window.clone(), count, toasts, stack, flow: flow.clone(), search: search.clone(), rescan_button: rescan_button.clone(), lib: RefCell::new(Library::load().unwrap_or_default()), sort_keys: RefCell::default(), fills: Cell::new(0), later: RefCell::default(), cards: RefCell::default(), recent_cards: RefCell::default(), recent_order: RefCell::default(), busy_asked: Cell::new(false), busy_turn: Cell::new(0), page: Cell::new(Page::Installed), origin: Cell::new(Origin::All), online_info: online_info.clone(), leftovers: RefCell::default(), leftover_banner: leftover_banner.clone(), closed: RefCell::default(), closed_banner: closed_banner.clone(), read_only_banner: read_only_banner.clone(), online_warnings: RefCell::default(), failures_seen: Cell::new(crate::store::now()), opened: crate::store::now(), steam_shown: RefCell::default(), steam_log: Cell::new((0, 0)), offer_leftover: RefCell::default(), pages: RefCell::default(), pad_return: RefCell::default(), pad_closing: Cell::new(false), pad_pending: Cell::new(None), origins: RefCell::default(), sort: Cell::new(Sort::load()), facts: RefCell::default(), values: RefCell::default(), recent: recent.clone(), recent_box: recent_box.clone(), recent_title: recent_title.clone(), all_title: all_title.clone(), recent_view: recent_view.clone(), recent_shown: RefCell::default(), measuring: Cell::new(false), show: Cell::new(Show::load()), running: RefCell::default(), run_widgets: RefCell::default(), looking_for_running: Cell::new(false), scanning: Cell::new(false), scan_again: Cell::new(false), refreshing_stores: Cell::new(false), free_button: free_button.clone(), installing: RefCell::default(), bars: RefCell::default(), just_installed: RefCell::default(), downloading: RefCell::default(), looking_for_downloads: Cell::new(false), asked_apparmor: Cell::new(false), steam_watch: RefCell::default(), steam_installed: RefCell::default(), steam_looking: Cell::new(false), flashpoint_watch: RefCell::default(), flashpoint_games: RefCell::default(), flashpoint_looking: Cell::new(false), scans: Cell::new(0), uninstalled: RefCell::default(), deleting: RefCell::default(), saves_offered: RefCell::default(), open_page: RefCell::default(), page_buttons: RefCell::default(), download_rows: RefCell::default(), busy, busy_label, busy_spinner });
+    let ui = Rc::new(Ui { window: window.clone(), count, toasts, stack, flow: flow.clone(), search: search.clone(), rescan_button: rescan_button.clone(), lib: RefCell::new(Library::load().unwrap_or_default()), searched_from: Cell::new(None), sort_keys: RefCell::default(), fills: Cell::new(0), later: RefCell::default(), cards: RefCell::default(), recent_cards: RefCell::default(), recent_order: RefCell::default(), busy_asked: Cell::new(false), busy_turn: Cell::new(0), page: Cell::new(Page::Installed), origin: Cell::new(Origin::All), online_info: online_info.clone(), leftovers: RefCell::default(), leftover_banner: leftover_banner.clone(), closed: RefCell::default(), closed_banner: closed_banner.clone(), read_only_banner: read_only_banner.clone(), online_warnings: RefCell::default(), failures_seen: Cell::new(crate::store::now()), opened: crate::store::now(), steam_shown: RefCell::default(), steam_log: Cell::new((0, 0)), offer_leftover: RefCell::default(), pages: RefCell::default(), pad_return: RefCell::default(), pad_closing: Cell::new(false), pad_pending: Cell::new(None), origins: RefCell::default(), sort: Cell::new(Sort::load()), facts: RefCell::default(), values: RefCell::default(), recent: recent.clone(), recent_box: recent_box.clone(), recent_title: recent_title.clone(), all_title: all_title.clone(), recent_view: recent_view.clone(), recent_shown: RefCell::default(), measuring: Cell::new(false), show: Cell::new(Show::load()), running: RefCell::default(), run_widgets: RefCell::default(), looking_for_running: Cell::new(false), scanning: Cell::new(false), scan_again: Cell::new(false), refreshing_stores: Cell::new(false), free_button: free_button.clone(), installing: RefCell::default(), bars: RefCell::default(), just_installed: RefCell::default(), downloading: RefCell::default(), looking_for_downloads: Cell::new(false), asked_apparmor: Cell::new(false), steam_watch: RefCell::default(), steam_installed: RefCell::default(), steam_looking: Cell::new(false), flashpoint_watch: RefCell::default(), flashpoint_games: RefCell::default(), flashpoint_looking: Cell::new(false), scans: Cell::new(0), uninstalled: RefCell::default(), deleting: RefCell::default(), saves_offered: RefCell::default(), open_page: RefCell::default(), page_buttons: RefCell::default(), download_rows: RefCell::default(), busy, busy_label, busy_spinner });
 
     let mut group: Option<gtk::ToggleButton> = None;
     for (page, name, label, tip) in Page::ALL {
@@ -739,6 +743,9 @@ fn build(app: &adw::Application) {
         button.connect_toggled(move |b| {
             if b.is_active() {
                 u.page.set(page);
+                u.searched_from.set(None);
+                // There, what isn't installed is grey, downloads too.
+                if page == Page::Library { u.flow.add_css_class("library") } else { u.flow.remove_css_class("library") }
                 u.make_cards_for_page();
                 if page != Page::Downloads {
                     u.forget_installed();
@@ -787,10 +794,10 @@ fn build(app: &adw::Application) {
         let lib = u.lib.borrow();
         let key = |c: &gtk::FlowBoxChild| {
             let id = c.widget_name();
-            keys.get(id.as_str()).cloned().unwrap_or_else(|| lib.games.iter().find(|g| g.id == id).map(|g| (g.name.to_lowercase(), g.kind == Kind::Owned)).unwrap_or_default())
+            keys.get(id.as_str()).cloned().unwrap_or_else(|| lib.games.iter().find(|g| g.id == id).map(|g| (g.name.to_lowercase(), g.kind != Kind::Game)).unwrap_or_default())
         };
         let first = |c: &gtk::FlowBoxChild| !u.is_just_installed(&c.widget_name());
-        // By name, in Library: installed games before the ones only owned.
+        // By name, in Library: installed games before the rest.
         let sort = u.sort.get();
         let facts = u.facts.borrow();
         let rank = |c: &gtk::FlowBoxChild| facts.get(c.widget_name().as_str()).map_or(i64::MAX, |f| f.rank(sort));
@@ -844,9 +851,10 @@ fn build(app: &adw::Application) {
         s.save();
         u.resort();
     });
-    // Starting a search looks through every source: a game under another source than the one
+    // Starting a search looks through every game, in Library, and every source: a game under another source than the one
     // pressed was hidden from it (Borderlands 4, set up by gamefix so under Other, searched with
-    // Steam pressed). A source pressed while searching still narrows it.
+    // Steam pressed), and one on another page took a search on each. A source or a page pressed
+    // while searching still narrows it.
     let u = ui.clone();
     let searching = Cell::new(false);
     search.connect_search_changed(move |s| {
@@ -855,6 +863,13 @@ fn build(app: &adw::Application) {
             if let Some((_, b)) = u.origins.borrow().iter().find(|(o, _)| *o == Origin::All) {
                 b.set_active(true);
             }
+        }
+        if now && !searching.get() {
+            let from = u.page.get();
+            u.press_page(Page::Library);
+            u.searched_from.set(Some(from));
+        } else if let (false, Some(page)) = (now, u.searched_from.get()) {
+            u.press_page(page);
         }
         searching.set(now);
         u.refilter();
@@ -1328,11 +1343,17 @@ impl Ui {
         self.facts.borrow().get(&g.id).is_some_and(|f| f.last > 0)
     }
 
-    /// Whether the page has the game: Online also the Flash games played that aren't on
+    fn press_page(&self, page: Page) {
+        if let Some(b) = Page::ALL.iter().position(|(p, ..)| *p == page).and_then(|i| self.pages.borrow().get(i).cloned()) {
+            b.set_active(true);
+        }
+    }
+
+    /// Whether the page has the game: Library, while searching, also the Online page's. Online also the Flash games played that aren't on
     /// Lobby's list (got in Flashpoint), so it shows every one tried.
     fn on_page(&self, g: &Game) -> bool {
         let page = self.page.get();
-        page.wants(g) || (page == Page::Online && g.kind == Kind::Game && crate::sources::flash::is_flash(g) && self.is_played(g))
+        page.wants(g) || (page == Page::Library && Page::Online.wants(g) && !self.search.text().trim().is_empty()) || (page == Page::Online && g.kind == Kind::Game && crate::sources::flash::is_flash(g) && self.is_played(g))
     }
 
     /// Whether the page shows the game above the grid and not in it: Online's played ones.
@@ -1695,7 +1716,7 @@ impl Ui {
             .map(|c| (c.widget_name().to_string(), c.parent().is_some_and(|p| &p == self.recent.upcast_ref::<gtk::Widget>()), c));
         let lib = self.lib.borrow();
         let facts = Facts::of(&lib.games);
-        let keys = lib.games.iter().map(|g| (g.id.clone(), (g.name.to_lowercase(), g.kind == Kind::Owned))).collect();
+        let keys = lib.games.iter().map(|g| (g.id.clone(), (g.name.to_lowercase(), g.kind != Kind::Game))).collect();
         let reordered = *self.facts.borrow() != facts || *self.sort_keys.borrow() != keys;
         self.facts.replace(facts);
         self.sort_keys.replace(keys);
@@ -1767,7 +1788,7 @@ impl Ui {
     /// home of its own (run/leaving-test.sh): it really deletes.
     async fn do_for_checking(self: &Rc<Self>, script: &str) {
         let steps: Vec<(u64, &str, &str)> = script.split(';').filter_map(|s| { let mut w = s.split_whitespace(); Some((w.next()?.parse().ok()?, w.next()?, w.next()?)) }).collect();
-        let mut ids: Vec<&str> = steps.iter().filter(|(_, what, _)| !matches!(*what, "press" | "look" | "protons" | "guide")).map(|(_, _, id)| *id).collect();
+        let mut ids: Vec<&str> = steps.iter().filter(|(_, what, _)| !matches!(*what, "press" | "look" | "search" | "protons" | "guide")).map(|(_, _, id)| *id).collect();
         ids.sort();
         ids.dedup();
         let end = steps.iter().map(|(t, ..)| *t).max().unwrap_or(0) + 8000;
@@ -1792,6 +1813,13 @@ impl Ui {
                     "protons" => self.proton_versions(None),
                     "guide" => self.guide(*id == "open"),
                     "look" => self.rescan(),
+                    // "search x" types x, "search -" clears it; says the page and what it shows.
+                    "search" => {
+                        self.search.set_text(if *id == "-" { "" } else { id });
+                        glib::timeout_future(std::time::Duration::from_millis(600)).await;
+                        let page = Page::ALL.iter().find(|(p, ..)| *p == self.page.get()).map_or("", |p| p.1);
+                        eprintln!("do: now on {page}: {}", self.count.label());
+                    }
                     // The button with that label or tooltip ("_" for a space), wherever it is.
                     "press" => {
                         let words = id.replace('_', " ");
@@ -6631,6 +6659,9 @@ fn card(ui: &Rc<Ui>, g: &Game) -> gtk::FlowBoxChild {
     // (A Flash game of Flashpoint's is ready to play as it is.)
     if g.kind == Kind::Owned && !flash {
         child.add_css_class("not-installed");
+    }
+    if matches!(g.kind, Kind::Download | Kind::WrongSystem) {
+        child.add_css_class("download");
     }
     if just_installed {
         child.add_css_class("just-installed");

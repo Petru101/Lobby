@@ -37,7 +37,8 @@ Fedora 44 and Arch.
   read your passwords, keys, browser profiles or sign-ins, or make itself start with the
   computer. Untrusted downloads start isolated, without the internet, until you say otherwise.
 - **Moves games between drives,** keeping everything that points at them working.
-- **Library tools:** Installed, Library (everything you own) and Downloads pages; sort by last
+- **Library tools:** Installed, Library (everything you have), Downloads and Online pages, one search through
+  all of them; sort by last
   played, play time (Lobby's own and what Steam, Heroic, Lutris and Faugus counted), size or
   date added; Continue playing; favourites and hidden games; demos out of sight; each game's
   save folder; Stop for a game that hangs; Show frame rate (MangoHud's overlay) per game.
