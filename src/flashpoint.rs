@@ -77,6 +77,10 @@ pub fn install(progress: &dyn Fn(f64)) -> Result<(), String> {
     if installed() {
         return Ok(());
     }
+    // Before the long download, not after it.
+    if let Some(p) = crate::programs::missing().into_iter().find(|p| p.name == "7-Zip") {
+        return Err(format!("It needs {}, which unpacks it. Install that first, then try again: {}", p.name, crate::programs::install_command(&[p])));
+    }
     let home = crate::store::dir();
     let (file, unpacked) = (home.join("flashpoint-download.7z"), home.join("flashpoint-unpacking"));
     fs::create_dir_all(&home).map_err(|e| format!("{}: {e}", home.display()))?;
