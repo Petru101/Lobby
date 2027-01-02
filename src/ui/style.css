@@ -89,6 +89,12 @@ window.using-pad text:focus {
   outline-offset: -2px;
 }
 
+/* The on-screen keyboard's key. */
+window.using-pad .keyboard button:focus {
+  background: @accent_bg_color;
+  color: @accent_fg_color;
+}
+
 flowboxchild:hover .play-button,
 flowboxchild:focus-within .play-button {
   opacity: 1;

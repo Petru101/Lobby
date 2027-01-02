@@ -47,7 +47,8 @@ Fedora 44 and Arch.
 - **Cleans up downloads:** the archives, installers and repacks of games already installed,
   with where to get each again (itch.io, MyAbandonware), deleted when you say so.
 - **Works with a controller:** move with the D-pad or stick, A to open, B to go back, Start
-  to play, the shoulder buttons for pages and the triggers for sources.
+  to play, the shoulder buttons for pages and the triggers for sources. A on the search bar
+  opens an on-screen keyboard.
 - **Saves from Windows.** It finds a game's saves in a Windows install or backup on another
   drive and copies them into the game's Wine prefix.
 - **Explains itself.** How Lobby Works, in its menu, answers what someone coming from Windows

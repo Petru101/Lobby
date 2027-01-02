@@ -3,6 +3,7 @@
 
 mod covers;
 mod guide;
+mod keyboard;
 mod pad;
 mod protons;
 mod saves;
@@ -439,6 +440,8 @@ struct Ui {
     search: gtk::SearchEntry,
     rescan_button: gtk::Button,
     lib: RefCell<Library>,
+    /// The on-screen keyboard for Search (`keyboard`), shown by a controller's A on it.
+    keyboard: gtk::Box,
     /// The page a search was started from, to go back to once it's cleared: searching happens in
     /// Library, which has every game. None once a page is pressed.
     searched_from: Cell<Option<Page>>,
@@ -724,11 +727,14 @@ fn build(app: &adw::Application) {
     }
     toolbar.add_top_bar(&missing_banner);
     toolbar.set_content(Some(&stack));
+    let keyboard = gtk::Box::builder().visible(false).build();
+    keyboard.add_css_class("keyboard");
+    toolbar.add_bottom_bar(&keyboard);
     let toasts = adw::ToastOverlay::new();
     toasts.set_child(Some(&toolbar));
     window.set_content(Some(&toasts));
 
-    let ui = Rc::new(Ui { window: window.clone(), count, toasts, stack, flow: flow.clone(), search: search.clone(), rescan_button: rescan_button.clone(), lib: RefCell::new(Library::load().unwrap_or_default()), searched_from: Cell::new(None), sort_keys: RefCell::default(), fills: Cell::new(0), later: RefCell::default(), cards: RefCell::default(), recent_cards: RefCell::default(), recent_order: RefCell::default(), busy_asked: Cell::new(false), busy_turn: Cell::new(0), page: Cell::new(Page::Installed), origin: Cell::new(Origin::All), online_info: online_info.clone(), leftovers: RefCell::default(), leftover_banner: leftover_banner.clone(), closed: RefCell::default(), closed_banner: closed_banner.clone(), read_only_banner: read_only_banner.clone(), online_warnings: RefCell::default(), failures_seen: Cell::new(crate::store::now()), opened: crate::store::now(), steam_shown: RefCell::default(), steam_log: Cell::new((0, 0)), offer_leftover: RefCell::default(), pages: RefCell::default(), pad_return: RefCell::default(), pad_closing: Cell::new(false), pad_pending: Cell::new(None), origins: RefCell::default(), sort: Cell::new(Sort::load()), facts: RefCell::default(), values: RefCell::default(), recent: recent.clone(), recent_box: recent_box.clone(), recent_title: recent_title.clone(), all_title: all_title.clone(), recent_view: recent_view.clone(), recent_shown: RefCell::default(), measuring: Cell::new(false), show: Cell::new(Show::load()), running: RefCell::default(), run_widgets: RefCell::default(), looking_for_running: Cell::new(false), scanning: Cell::new(false), scan_again: Cell::new(false), refreshing_stores: Cell::new(false), free_button: free_button.clone(), installing: RefCell::default(), bars: RefCell::default(), just_installed: RefCell::default(), downloading: RefCell::default(), looking_for_downloads: Cell::new(false), asked_apparmor: Cell::new(false), steam_watch: RefCell::default(), steam_installed: RefCell::default(), steam_looking: Cell::new(false), flashpoint_watch: RefCell::default(), flashpoint_games: RefCell::default(), flashpoint_looking: Cell::new(false), scans: Cell::new(0), uninstalled: RefCell::default(), deleting: RefCell::default(), saves_offered: RefCell::default(), open_page: RefCell::default(), page_buttons: RefCell::default(), download_rows: RefCell::default(), busy, busy_label, busy_spinner });
+    let ui = Rc::new(Ui { window: window.clone(), count, toasts, stack, flow: flow.clone(), search: search.clone(), rescan_button: rescan_button.clone(), lib: RefCell::new(Library::load().unwrap_or_default()), keyboard: keyboard.clone(), searched_from: Cell::new(None), sort_keys: RefCell::default(), fills: Cell::new(0), later: RefCell::default(), cards: RefCell::default(), recent_cards: RefCell::default(), recent_order: RefCell::default(), busy_asked: Cell::new(false), busy_turn: Cell::new(0), page: Cell::new(Page::Installed), origin: Cell::new(Origin::All), online_info: online_info.clone(), leftovers: RefCell::default(), leftover_banner: leftover_banner.clone(), closed: RefCell::default(), closed_banner: closed_banner.clone(), read_only_banner: read_only_banner.clone(), online_warnings: RefCell::default(), failures_seen: Cell::new(crate::store::now()), opened: crate::store::now(), steam_shown: RefCell::default(), steam_log: Cell::new((0, 0)), offer_leftover: RefCell::default(), pages: RefCell::default(), pad_return: RefCell::default(), pad_closing: Cell::new(false), pad_pending: Cell::new(None), origins: RefCell::default(), sort: Cell::new(Sort::load()), facts: RefCell::default(), values: RefCell::default(), recent: recent.clone(), recent_box: recent_box.clone(), recent_title: recent_title.clone(), all_title: all_title.clone(), recent_view: recent_view.clone(), recent_shown: RefCell::default(), measuring: Cell::new(false), show: Cell::new(Show::load()), running: RefCell::default(), run_widgets: RefCell::default(), looking_for_running: Cell::new(false), scanning: Cell::new(false), scan_again: Cell::new(false), refreshing_stores: Cell::new(false), free_button: free_button.clone(), installing: RefCell::default(), bars: RefCell::default(), just_installed: RefCell::default(), downloading: RefCell::default(), looking_for_downloads: Cell::new(false), asked_apparmor: Cell::new(false), steam_watch: RefCell::default(), steam_installed: RefCell::default(), steam_looking: Cell::new(false), flashpoint_watch: RefCell::default(), flashpoint_games: RefCell::default(), flashpoint_looking: Cell::new(false), scans: Cell::new(0), uninstalled: RefCell::default(), deleting: RefCell::default(), saves_offered: RefCell::default(), open_page: RefCell::default(), page_buttons: RefCell::default(), download_rows: RefCell::default(), busy, busy_label, busy_spinner });
 
     let mut group: Option<gtk::ToggleButton> = None;
     for (page, name, label, tip) in Page::ALL {
@@ -879,6 +885,12 @@ fn build(app: &adw::Application) {
     if std::env::var_os("LOBBY_SNAPSHOT").is_none() {
         search.set_key_capture_widget(Some(&window));
     }
+    let u = Rc::downgrade(&ui);
+    keyboard::fill(&ui.keyboard, move |key| {
+        if let Some(u) = u.upgrade() {
+            u.type_key(key);
+        }
+    });
     let u = ui.clone();
     rescan_button.connect_clicked(move |_| u.refresh());
     let u = ui.clone();
@@ -1418,6 +1430,36 @@ impl Ui {
         covers::look_again();
     }
 
+    fn type_key(self: &Rc<Self>, key: keyboard::Key) {
+        if key == keyboard::Key::Done {
+            return self.close_keyboard();
+        }
+        self.search.set_text(&keyboard::typed(&self.search.text(), key));
+        self.search.set_position(-1);
+    }
+
+    fn open_keyboard(&self) {
+        self.keyboard.set_visible(true);
+        self.search.set_position(-1);
+        let panel = self.keyboard.clone();
+        glib::idle_add_local_once(move || {
+            keyboard::start(&panel).inspect(|k| {
+                k.grab_focus();
+            });
+        });
+    }
+
+    /// Then on to the first game found, or back to Search when there's none.
+    fn close_keyboard(self: &Rc<Self>) {
+        // What was typed last, now rather than in a moment.
+        self.search.emit_by_name::<()>("search-changed", &[]);
+        self.search.grab_focus();
+        self.keyboard.set_visible(false);
+        if self.stack.visible_child_name().is_some_and(|n| n == "games") {
+            self.pad_to_first_card();
+        }
+    }
+
     /// What a controller does (`pad`): only while this is the active window.
     fn pad(self: &Rc<Self>, action: pad::Action) {
         use pad::Action;
@@ -1444,7 +1486,8 @@ impl Ui {
         // What's on top: an open popover, else the open dialog, else the window.
         let base: gtk::Widget = self.window.visible_dialog().map(|d| d.upcast()).unwrap_or_else(|| self.window.clone().upcast());
         let popover = pad::open_popover(&base);
-        let root: gtk::Widget = popover.clone().map(|p| p.upcast()).unwrap_or_else(|| base.clone());
+        let typing = self.keyboard.is_visible() && popover.is_none() && self.window.visible_dialog().is_none();
+        let root: gtk::Widget = if typing { self.keyboard.clone().upcast() } else { popover.clone().map(|p| p.upcast()).unwrap_or_else(|| base.clone()) };
         let focus = gtk::prelude::GtkWindowExt::focus(&self.window).filter(|f| f.is_mapped() && (f == &root || f.is_ancestor(&root)));
         let card = focus.as_ref().and_then(|f| if f.is::<gtk::FlowBoxChild>() { Some(f.clone()) } else { f.ancestor(gtk::FlowBoxChild::static_type()) });
         match action {
@@ -1453,12 +1496,20 @@ impl Ui {
                 // own frame): where it starts there.
                 let next = match focus.as_ref().filter(|f| pad::usable(f)) {
                     Some(f) => pad::spatial(&root, f, dir),
+                    None if typing => keyboard::start(&self.keyboard),
                     None => pad::first(&root),
                 };
                 if let Some(n) = next {
                     n.grab_focus();
                 }
             }
+            // Not `activate`: it shows a button pressed for a moment, and drops presses meanwhile.
+            Action::Accept if typing => {
+                if let Some(b) = focus.and_downcast_ref::<gtk::Button>() {
+                    b.emit_clicked();
+                }
+            }
+            Action::Accept if focus.as_ref().is_some_and(|f| f.is_ancestor(&self.search)) => self.open_keyboard(),
             Action::Accept => match &focus {
                 Some(f) => {
                     let before = self.window.visible_dialog();
@@ -1504,6 +1555,8 @@ impl Ui {
                     if !d.close() {
                         self.pad_closing.set(false);
                     }
+                } else if typing {
+                    self.close_keyboard();
                 } else if !self.search.text().is_empty() {
                     self.search.set_text("");
                 }
@@ -1529,6 +1582,7 @@ impl Ui {
                     });
                 }
             }
+            Action::Play if typing => self.close_keyboard(),
             Action::Play => {
                 // The card's Play (or Install), else the page's main button.
                 let within = card.clone().unwrap_or_else(|| base.clone());
@@ -1558,7 +1612,7 @@ impl Ui {
                     }
                 }
             }
-            Action::Page(step) if popover.is_none() && self.window.visible_dialog().is_none() => {
+            Action::Page(step) if !typing && popover.is_none() && self.window.visible_dialog().is_none() => {
                 let pages = self.pages.borrow().clone();
                 let at = pages.iter().position(|b| b.is_active()).unwrap_or(0) as i32;
                 if let Some(b) = pages.get((at + step).clamp(0, pages.len() as i32 - 1) as usize) {
@@ -1566,7 +1620,7 @@ impl Ui {
                     self.pad_to_first_card();
                 }
             }
-            Action::Source(step) if popover.is_none() && self.window.visible_dialog().is_none() => {
+            Action::Source(step) if !typing && popover.is_none() && self.window.visible_dialog().is_none() => {
                 let shown: Vec<gtk::ToggleButton> = self.origins.borrow().iter().map(|(_, b)| b.clone()).filter(|b| b.is_visible()).collect();
                 let at = shown.iter().position(|b| b.is_active()).unwrap_or(0) as i32;
                 if let Some(b) = shown.get((at + step).clamp(0, shown.len() as i32 - 1) as usize) {
@@ -1588,7 +1642,8 @@ impl Ui {
                     at = w.parent();
                 }
                 let area = area.or_else(|| {
-                    let mut todo = vec![root.clone()];
+                    // (The games found, while typing.)
+                    let mut todo = vec![if typing { base.clone() } else { root.clone() }];
                     while let Some(w) = todo.pop() {
                         if let Some(s) = w.downcast_ref::<gtk::ScrolledWindow>().filter(|s| s.is_mapped() && s.vadjustment().upper() > s.vadjustment().page_size()) {
                             return Some(s.clone());
@@ -1788,7 +1843,7 @@ impl Ui {
     /// home of its own (run/leaving-test.sh): it really deletes.
     async fn do_for_checking(self: &Rc<Self>, script: &str) {
         let steps: Vec<(u64, &str, &str)> = script.split(';').filter_map(|s| { let mut w = s.split_whitespace(); Some((w.next()?.parse().ok()?, w.next()?, w.next()?)) }).collect();
-        let mut ids: Vec<&str> = steps.iter().filter(|(_, what, _)| !matches!(*what, "press" | "look" | "search" | "protons" | "guide")).map(|(_, _, id)| *id).collect();
+        let mut ids: Vec<&str> = steps.iter().filter(|(_, what, _)| !matches!(*what, "press" | "look" | "search" | "pad" | "protons" | "guide")).map(|(_, _, id)| *id).collect();
         ids.sort();
         ids.dedup();
         let end = steps.iter().map(|(t, ..)| *t).max().unwrap_or(0) + 8000;
@@ -1813,6 +1868,27 @@ impl Ui {
                     "protons" => self.proton_versions(None),
                     "guide" => self.guide(*id == "open"),
                     "look" => self.rescan(),
+                    // "pad right,right,a": a controller's presses, 80 ms apart.
+                    "pad" => {
+                        for press in id.split(',') {
+                            use pad::{Action, Dir};
+                            self.pad(match press {
+                                "up" => Action::Move(Dir::Up),
+                                "down" => Action::Move(Dir::Down),
+                                "left" => Action::Move(Dir::Left),
+                                "right" => Action::Move(Dir::Right),
+                                "a" => Action::Accept,
+                                "b" => Action::Back,
+                                "start" => Action::Play,
+                                "rb" => Action::Page(1),
+                                _ => continue,
+                            });
+                            glib::timeout_future(std::time::Duration::from_millis(80)).await;
+                        }
+                        glib::timeout_future(std::time::Duration::from_millis(500)).await;
+                        let f = gtk::prelude::GtkWindowExt::focus(&self.window).map(|f| pad::describe(&f)).unwrap_or_else(|| "nothing".into());
+                        eprintln!("do: typed \"{}\", {}, keyboard {}, on {f}", self.search.text(), self.count.label(), self.keyboard.is_visible());
+                    }
                     // "search x" types x, "search -" clears it; says the page and what it shows.
                     "search" => {
                         self.search.set_text(if *id == "-" { "" } else { id });
