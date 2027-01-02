@@ -11,7 +11,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 /// Below the theme, so labels it gives a background keep that.
 pub fn repaint_whole(display: &gdk::Display) {
     let css = gtk::CssProvider::new();
-    css.load_from_string("label, text { background-color: rgb(0 0 0 / 0.4%); }");
+    // The AppImage's GTK (4.14) doesn't know "rgb(0 0 0 / 0.4%)".
+    css.load_from_string("label, text { background-color: rgba(0, 0, 0, 0.004); }");
     gtk::style_context_add_provider_for_display(display, &css, gtk::STYLE_PROVIDER_PRIORITY_THEME - 100);
 }
 
