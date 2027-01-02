@@ -546,7 +546,7 @@ fn protection(query: &str, level: Option<&str>, args: &[String]) -> Result<(), S
         let g = lib.get_mut(&id).unwrap();
         match level {
             Some("default") => g.protection = sandbox::Protection { folders: std::mem::take(&mut g.protection.folders), ..Default::default() },
-            Some(l) => g.protection.level = Some(sandbox::Level::parse(l).ok_or(format!("\"{l}\": standard, isolated, off or default."))?),
+            Some(l) => g.protection.choose(sandbox::Level::parse(l).ok_or(format!("\"{l}\": standard, isolated, off or default."))?),
             None => {}
         }
         match flag("internet").as_deref() {
@@ -595,6 +595,16 @@ fn get_flash(p: &'static sources::flash::Pick) -> Result<(), String> {
     }
     println!("Downloading {}…", p.name);
     flashpoint::fetch(p.id, &|_| {})
+}
+
+/// Ends a game's try on Standard protection; whether it's back on Isolated.
+fn end_try(id: &str, started: bool) -> bool {
+    let Some(mut lib) = Library::load() else { return false };
+    let back = lib.get_mut(id).is_some_and(|g| g.protection.tried(started));
+    if let Err(e) = lib.save() {
+        eprintln!("lobby: couldn't save the library: {e}");
+    }
+    back
 }
 
 /// Runs a game's command in its sandbox and waits for it; exits as it did.
@@ -686,7 +696,9 @@ fn in_sandbox(id: &str, command: &[String]) -> ExitCode {
         // Ended before anything of it showed: a failed start, with the likely reason.
         let failed = matches!(status, Ok((_, false))) && ran < starts::WITHIN;
         let why = failed.then(|| starts::why(command, &std::fs::read_to_string(&log).unwrap_or_default())).flatten();
-        starts::record(id, failed.then(|| starts::Failed { when: store::now(), seconds: ran, why: why.clone(), sure: true }));
+        let back = game.protection.trying && end_try(id, !failed);
+        let standard_too = back || starts::failed(id).is_some_and(|f| f.standard_too);
+        starts::record(id, failed.then(|| starts::Failed { when: store::now(), seconds: ran, why: why.clone(), sure: true, standard_too }));
         if failed && !window_open() {
             let body = format!("It closed {} without showing anything. {}", starts::after(ran), why.unwrap_or_else(|| "Its page in Lobby has its log.".into()));
             notify(Some("dialog-warning"), &format!("{} didn't start", game.name), &body);
@@ -1073,7 +1085,12 @@ fn how(query: &str) -> Result<(), String> {
     }
     if let Some(f) = starts::failed(&game.id) {
         let without = if f.sure { " without showing anything" } else { "" };
-        println!("\nLast start failed: it ended {}{without}. {}\n  log: {}", starts::after(f.seconds), f.why.unwrap_or_default(), store::log_file(&game.id).display());
+        println!("\nLast start failed: it ended {}{without}. {}\n  log: {}", starts::after(f.seconds), f.why.as_deref().unwrap_or_default(), store::log_file(&game.id).display());
+        if f.standard_too {
+            println!("  {}", starts::STANDARD_TOO);
+        } else if sandbox::less_may_help(game, &f) {
+            println!("  Being isolated may hide something it needs: `lobby protection {} standard` shows whether that's it.", game.id);
+        }
     }
     if game.kind != Kind::Game {
         return Ok(());

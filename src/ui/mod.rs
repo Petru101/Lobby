@@ -390,6 +390,7 @@ const RECENT_SHOWN: usize = 8;
 /// What a failed start offers, on its toast and its row.
 const FIX_IT: &str = "Fix it";
 const TRY_PROTON: &str = "Try another Proton";
+const TRY_LESS: &str = "Try with less protection";
 
 /// What a look for running games found.
 struct Looked {
@@ -1175,6 +1176,10 @@ fn snapshot_for_checking(ui: &Rc<Ui>) {
         if let Some((id, details)) = std::env::var("LOBBY_SNAPSHOT_UNINSTALL").ok().and_then(|id| Some((id.clone(), u.details(&id)?))) {
             u.ask_uninstall(&id, &details);
         }
+        // LOBBY_SNAPSHOT_LESS=<anything>, with LOBBY_SNAPSHOT_FAILED=<id>: its "less protection".
+        if let Some(id) = std::env::var_os("LOBBY_SNAPSHOT_LESS").and(std::env::var("LOBBY_SNAPSHOT_FAILED").ok()) {
+            u.try_less_protection(&id, Rc::default());
+        }
         // LOBBY_SNAPSHOT_NEED=1: the question before installing what a game needs.
         if std::env::var_os("LOBBY_SNAPSHOT_NEED").is_some() {
             let u2 = u.clone();
@@ -1930,15 +1935,19 @@ impl Ui {
             let games = u.lib.borrow().games.clone();
             let new = gio::spawn_blocking(move || {
                 let new: Vec<_> = crate::starts::all().into_iter().filter(|(_, f)| f.when > since).collect();
+                // As saved: a failed try put its protection back.
+                let games = if new.is_empty() { games } else { Library::load().map_or(games, |l| l.games) };
                 let latest = new.iter().map(|(_, f)| f.when).max();
                 let told: Vec<(String, crate::starts::Failed, &'static str)> = new
                     .into_iter()
                     .filter(|(_, f)| f.sure)
                     .map(|(id, f)| {
-                        let look = games.iter().find(|g| g.id == id).and_then(|g| crate::fixing::look(g).ok().flatten());
+                        let game = games.iter().find(|g| g.id == id);
+                        let look = game.and_then(|g| crate::fixing::look(g).ok().flatten());
                         let offer = match look {
                             Some(l) if l.offers_fix() => FIX_IT,
                             Some(l) if !l.protons.is_empty() => TRY_PROTON,
+                            _ if game.is_some_and(|g| crate::sandbox::less_may_help(g, &f)) => TRY_LESS,
                             _ => "Why?",
                         };
                         (id, f, offer)
@@ -1951,14 +1960,18 @@ impl Ui {
             let (new, latest) = new;
             if let Some(latest) = latest {
                 u.failures_seen.set(latest);
+                if let Some(saved) = Library::load() {
+                    *u.lib.borrow_mut() = saved;
+                }
             }
             for (id, f, offer) in new {
                 let name = u.game(&id).map(|g| g.name).unwrap_or(id.clone());
-                let toast = adw::Toast::builder().use_markup(false).title(format!("{name} closed {} without showing anything", crate::starts::after(f.seconds))).button_label(offer).timeout(10).build();
+                let toast = adw::Toast::builder().use_markup(false).title(if f.standard_too { format!("{name} didn't start with less protection either: it's back on Isolated") } else { format!("{name} closed {} without showing anything", crate::starts::after(f.seconds)) }).button_label(offer).timeout(10).build();
                 let u2 = u.clone();
                 toast.connect_button_clicked(move |_| match offer {
                     FIX_IT => u2.fix_game(&id, Rc::default()),
                     TRY_PROTON => u2.try_proton(&id, Rc::default()),
+                    TRY_LESS => u2.try_less_protection(&id, Rc::default()),
                     _ => {
                         u2.details(&id);
                     }
@@ -2213,6 +2226,45 @@ impl Ui {
     }
 
     /// Says how a fix or its undo went, with the page and library as they are now.
+    /// After an isolated game didn't start: what Standard would let it do, and a start with it.
+    /// `lobby sandbox` puts it back on Isolated if that fails too.
+    fn try_less_protection(self: &Rc<Self>, id: &str, page: Rc<RefCell<Option<adw::Dialog>>>) {
+        let (u, id) = (self.clone(), id.to_string());
+        glib::spawn_future_local(async move {
+            let Some(game) = u.game(&id) else { return };
+            let internet = if crate::sandbox::internet(&game) { "" } else { " It still can't reach the internet." };
+            // A Linux game isolated keeps its saves in a home of its own.
+            let played = crate::playtime::of(&crate::playtime::load(), &game).own > crate::starts::WITHIN;
+            let saves = if played && crate::windows_saves::prefix(&game).is_none() { "\n\nYou've played it before: on Standard it may not find what it saved so far, which stays where it is and is there again on Isolated." } else { "" };
+            let text = format!("{} is isolated: it sees only its own folder, and that may hide something it needs to start.\n\nOn Standard it can see and change your other files, but not your passwords, keys, browser profiles or sign-ins.{internet}\n\nIf it starts, it stays on Standard. If it doesn't, Lobby puts it back on Isolated. You can change it under Protection on its page.{saves}", game.name);
+            let alert = adw::AlertDialog::new(Some("Try it with less protection?"), Some(&text));
+            alert.add_responses(&[("cancel", "Not now"), ("try", "Try it")]);
+            alert.set_response_appearance("try", adw::ResponseAppearance::Suggested);
+            // A checking run presses it (LOBBY_SNAPSHOT_LESS=press).
+            if std::env::var("LOBBY_SNAPSHOT_LESS").is_ok_and(|w| w == "press") {
+                let alert = alert.clone();
+                glib::timeout_add_local_once(std::time::Duration::from_secs(1), move || {
+                    alert.emit_by_name::<()>("response", &[&"try"]);
+                });
+            }
+            if alert.choose_future(Some(&u.window)).await != "try" {
+                return;
+            }
+            let saved = u.change_lib(|lib| {
+                if let Some(g) = lib.get_mut(&id) {
+                    crate::sandbox::try_standard(g);
+                }
+            });
+            if let Err(e) = saved {
+                return u.alert("Its protection couldn't be changed", &e);
+            }
+            if let Some(page) = page.borrow().clone() {
+                page.close();
+            }
+            u.play(&id);
+        });
+    }
+
     fn after_gamefix(self: &Rc<Self>, id: &str, name: &str, result: Result<Vec<String>, String>, did: &str, page: &Rc<RefCell<Option<adw::Dialog>>>) {
         let changed = result.as_ref().is_ok_and(|lines| crate::fixing::changed(lines));
         if changed {
@@ -5357,13 +5409,16 @@ impl Ui {
         let log_file = store::log_file(&game.id);
         let has_log = log_file.is_file();
         // LOBBY_SNAPSHOT_FAILED=<id>: a failed start of that game, for a render.
-        let pretend = std::env::var("LOBBY_SNAPSHOT_FAILED").is_ok_and(|id| id == game.id).then(|| crate::starts::Failed { when: store::now(), seconds: 4, why: None, sure: true });
-        let failed = crate::starts::failed(&game.id).or(pretend).map(|f| {
+        let pretend = std::env::var("LOBBY_SNAPSHOT_FAILED").is_ok_and(|id| id == game.id).then(|| crate::starts::Failed { when: store::now(), seconds: 4, why: None, sure: true, standard_too: false });
+        let failed = crate::starts::failed(&game.id).or(pretend);
+        let less_may_help = failed.as_ref().is_some_and(|f| crate::sandbox::less_may_help(&game, f));
+        let failed = failed.map(|f| {
             let when = glib::DateTime::from_unix_local(f.when as i64).ok().and_then(|d| d.format("%-d %b, %H:%M").ok()).map(|d| d.to_string()).unwrap_or_default();
             let ended = crate::starts::after(f.seconds);
             let why = f.why.or_else(|| has_log.then(|| "Its log may say why.".to_string()));
             let text = if f.sure { format!("Its last start, {when}, ended {ended} without showing anything.") } else { format!("Its last start, {when}, ended {ended}, so it may not have started.") };
-            why.map_or(text.clone(), |w| format!("{text} {w}"))
+            let text = why.map_or(text.clone(), |w| format!("{text} {w}"));
+            if f.standard_too { format!("{text} {}", crate::starts::STANDARD_TOO) } else { text }
         });
         // The fix offered beside a failed start, once gamefix's check says there is one.
         let fix_failed = gtk::Button::builder().label(FIX_IT).valign(gtk::Align::Center).visible(false).build();
@@ -5382,6 +5437,12 @@ impl Ui {
                     let button = gtk::Button::builder().label("Show log").valign(gtk::Align::Center).build();
                     let (file, w) = (log_file.clone(), self.window.clone());
                     button.connect_clicked(move |_| gtk::FileLauncher::new(Some(&gio::File::for_path(&file))).launch(Some(&w), gio::Cancellable::NONE, |_| {}));
+                    row.append(&button);
+                }
+                if less_may_help {
+                    let button = gtk::Button::builder().label(TRY_LESS).valign(gtk::Align::Center).build();
+                    let (u, id, page) = (self.clone(), game.id.clone(), dialog_slot.clone());
+                    button.connect_clicked(move |_| u.try_less_protection(&id, page.clone()));
                     row.append(&button);
                 }
                 row.append(&proton_failed);
@@ -5915,7 +5976,7 @@ impl Ui {
             net.set_sensitive(level != Level::Off);
             keys.set_sensitive(level != Level::Off);
             list.set_visible(level == Level::Isolated);
-            u.change_protection(&id, |p| p.level = Some(level));
+            u.change_protection(&id, |p| p.choose(level));
             // Internet not chosen yet: the new level's default (off when isolated).
             if u.game(&id).is_some_and(|g| g.protection.internet.is_none()) {
                 net.set_active(level != Level::Isolated);

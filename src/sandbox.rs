@@ -73,12 +73,46 @@ pub struct Protection {
     /// without. It can then read the store's other passwords too, so it's off unless chosen.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub password_store: bool,
+    /// On Standard for a try, after it didn't start isolated (`try_standard`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trying: bool,
 }
 
 impl Protection {
     pub fn is_default(&self) -> bool {
         *self == Protection::default()
     }
+
+    /// The user's choice of a level, which ends a try.
+    pub fn choose(&mut self, level: Level) {
+        self.level = Some(level);
+        self.trying = false;
+    }
+
+    /// How a start on Standard went, when that was a try: it stays if the game started, else
+    /// it's back to Isolated, as less protection bought nothing. Returns whether it went back.
+    pub fn tried(&mut self, started: bool) -> bool {
+        let back = self.trying && !started;
+        self.trying = false;
+        if back {
+            self.level = Some(Level::Isolated);
+        }
+        back
+    }
+}
+
+/// Standard from the next start, to see whether isolation hid something the game needs. Its
+/// internet stays as it was.
+pub fn try_standard(game: &mut Game) {
+    settle(game);
+    game.protection.level = Some(Level::Standard);
+    game.protection.trying = true;
+}
+
+/// Whether less protection is worth offering after a failed start: the game is isolated, and
+/// Standard wasn't tried already.
+pub fn less_may_help(game: &Game, failed: &crate::starts::Failed) -> bool {
+    level(game) == Level::Isolated && !failed.standard_too && crate::launch::protection_unsupported(&crate::launch::plan(game)).is_none()
 }
 
 /// The game's level: the user's, else Isolated for a game from itch.io or a download not played
@@ -1159,6 +1193,22 @@ mod tests {
         let prefix = a.windows(3).position(|w| w == ["--bind", "/home/p/.local/share/gamefix/prefixes/g", "/home/p/.local/share/gamefix/prefixes/g"]).unwrap();
         assert!(locked < prefix);
         assert!(a.windows(3).any(|w| w == ["--setenv", "DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus"]));
+    }
+
+    #[test]
+    fn a_try_on_standard() {
+        let trying = || Protection { level: Some(Level::Standard), trying: true, ..Default::default() };
+        let mut p = trying();
+        assert!(!p.tried(true));
+        assert_eq!((p.level, p.trying), (Some(Level::Standard), false));
+        let mut p = trying();
+        assert!(p.tried(false));
+        assert_eq!((p.level, p.trying), (Some(Level::Isolated), false));
+        // Chosen by the user meanwhile, or never a try: a failed start changes nothing.
+        let mut p = trying();
+        p.choose(Level::Standard);
+        assert!(!p.tried(false));
+        assert_eq!(p.level, Some(Level::Standard));
     }
 
     #[test]

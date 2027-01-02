@@ -28,7 +28,13 @@ pub struct Failed {
     /// window wasn't open, which may have been someone quitting.
     #[serde(default = "sure")]
     pub sure: bool,
+    /// An isolated game that didn't start on Standard protection either, so it isn't that.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub standard_too: bool,
 }
+
+/// Said of such a game.
+pub const STANDARD_TOO: &str = "Less protection didn't help, so it's back on Isolated.";
 
 fn sure() -> bool {
     true
@@ -108,7 +114,7 @@ fn steam_runs(log: &str) -> (Vec<SteamRun>, std::collections::HashSet<u32>) {
 /// What a Steam run says: Some(failure) or None (it worked, or can't be called a failure).
 fn verdict(run: &SteamRun, watched: bool, shown: bool) -> Option<Failed> {
     let seconds = run.ended.saturating_sub(run.started);
-    let failed = |sure| Some(Failed { when: run.ended, seconds, why: None, sure });
+    let failed = |sure| Some(Failed { when: run.ended, seconds, why: None, sure, standard_too: false });
     match (watched, shown) {
         (_, true) => None,
         (true, false) if seconds < WITHIN => failed(true),
