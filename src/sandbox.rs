@@ -904,14 +904,30 @@ fn named_paths(env: &[(String, String)], words: &[String]) -> Vec<PathBuf> {
             }
         }
     }
-    // A Java runtime is its whole folder (bin/java needs lib/).
-    out.into_iter().map(|p| p.ancestors().find(|a| a.parent().is_some_and(|up| up.ends_with("gamefix/java"))).map_or(p.clone(), Path::to_path_buf)).collect()
+    out.into_iter().map(|p| whole(&p).map_or(p.clone(), Path::to_path_buf)).collect()
+}
+
+/// The folder a program needs all of: a Java runtime's (bin/java needs lib/), and that of
+/// Steam's old Linux libraries, whose run.sh starts a game with what's beside it (Oak Defenders
+/// ended at once without its libcrypto.so.1.0.0).
+fn whole(program: &Path) -> Option<&Path> {
+    if old_libraries(program) {
+        return program.parent();
+    }
+    program.ancestors().find(|a| a.parent().is_some_and(|up| up.ends_with("gamefix/java")))
+}
+
+/// Whether a program is the run.sh of Steam's old Linux libraries.
+fn old_libraries(program: &Path) -> bool {
+    gamefix::system::runtime_run(&program.to_string_lossy())
 }
 
 /// Whether the sandbox hides the place a path is in (so it's bound back): the home, drives.
 fn hidden_area(path: &Path, home: &Path) -> bool {
     let tops = masks(home);
-    (path.starts_with(home) || tops.iter().any(|t| path.starts_with(t))) && !steam_roots(home).iter().any(|r| path.starts_with(home.join(r))) && !path.starts_with(home.join(".local/share/umu"))
+    // What Steam's own folder has for games is shown apart (`present`), but not its old libraries.
+    let shown = !old_libraries(&path.join("run.sh")) && steam_roots(home).iter().any(|r| path.starts_with(home.join(r)));
+    (path.starts_with(home) || tops.iter().any(|t| path.starts_with(t))) && !shown && !path.starts_with(home.join(".local/share/umu"))
 }
 
 /// The GPU (and NVIDIA's), controllers, Wine's ntsync.
@@ -1146,6 +1162,15 @@ mod tests {
     }
 
     #[test]
+    fn a_program_comes_with_what_it_needs() {
+        let runtime = Path::new("/g/SteamLibrary/steamapps/common/SteamLinuxRuntime/steam-runtime");
+        assert_eq!(whole(&runtime.join("run.sh")), Some(runtime));
+        assert_eq!(whole(Path::new("/h/.local/share/gamefix/java/25/bin/java")), Some(Path::new("/h/.local/share/gamefix/java/25")));
+        // A game's own run.sh doesn't bring its folder.
+        assert_eq!(whole(Path::new("/g/Game/run.sh")), None);
+    }
+
+    #[test]
     fn isolated_sees_only_the_game() {
         let a = args_for(&spec(Level::Isolated));
         assert_eq!(&a[..3], ["--ro-bind", "/", "/"]);
@@ -1193,6 +1218,7 @@ mod tests {
         assert!(a.windows(4).any(|w| w == ["--overlay-src".to_string(), proton.clone(), "--tmp-overlay".into(), proton.clone()]));
         assert!(a.iter().any(|w| *w == at(".var/app/com.valvesoftware.Steam/.local/share/Steam/compatibilitytools.d")));
         assert!(!hidden_area(&flat.join("compatibilitytools.d/GE-Proton10-1/proton"), &home));
+        assert!(hidden_area(&flat.join("steamapps/common/SteamLinuxRuntime/steam-runtime"), &home));
         fs::remove_dir_all(&home).unwrap();
     }
 
